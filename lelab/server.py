@@ -46,6 +46,7 @@ from .calibrate import CalibrationRequest, calibration_manager
 from .control.api import platform_ws, router as platform_router
 from .control.manager import session_manager as platform_session
 from .episode_media import DatasetNotFoundError, EpisodeNotFoundError
+from .hil.api import router as hil_router
 from .inference import servers as inference_servers
 from .inference.api import router as inference_router
 from .jobs import (
@@ -364,6 +365,7 @@ job_registry.set_on_progress(manager.notify_job_progress)
 # 惰性条目，LeLab 自己的路由检查测试会因此失败）
 app.router.routes.extend(platform_router.routes)
 app.router.routes.extend(inference_router.routes)  # M3 推理中心 /inference/*
+app.router.routes.extend(hil_router.routes)  # M4 接管续训 /hil/*
 platform_session.legacy_joint_sink = manager.broadcast_joint_data_sync
 
 

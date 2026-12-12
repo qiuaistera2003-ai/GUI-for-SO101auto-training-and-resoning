@@ -13,6 +13,11 @@
 
 策略是"闭环"的：每次推理按当前关节角在路线上找最近的位置，从那里往后排 H 步。
 推理耗时用 sleep 模拟（config.latency_ms ± latency_jitter_ms）。
+
+M4 起它也能被 lerobot-train 微调（用来在模拟臂上走通"接管 → 合并 → 微调 → 再部署"）：
+- config.flaw_deg：人为注入的固定偏差（"有缺陷的模型"），每个动作都加上它；
+- learned_bias：6 个可训练的数（度），也加到每个动作上。训练损失 = 预测动作块和数据里动作块的均方差，
+  所以在"正确路线"的数据（原示教 + 人工纠正）上微调，learned_bias 会学到 ≈ −flaw_deg，缺陷被修掉。
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ DETOUR_SEGMENT = "place"
 # 绕法 +1 = 抬高（大臂往后、小臂收），−1 = 压低
 DETOUR_PATTERN = (0.0, -1.0, 0.7, -0.3, 0.0, 0.0)
 TABLE_N = 720
+_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 
 
 def _smooth(x: float) -> float:
@@ -93,8 +99,16 @@ class LelabDemoPolicy(PreTrainedPolicy):
         # 归一化统计量随权重一起存（和处理器里的一致），用来把"度"换成模型空间
         self.register_buffer("action_mean", torch.zeros(6))
         self.register_buffer("action_std", torch.ones(6))
+        # 状态的归一化统计量（M4 起单独存；旧检查点没有这两项，加载后仍是 NaN，退回用动作的统计量）
+        self.register_buffer("state_mean", torch.full((6,), float("nan")))
+        self.register_buffer("state_std", torch.full((6,), float("nan")))
         # 一个不参与计算的参数：让 .to(device)、保存 / 加载都和普通模型一样
         self.dummy = nn.Parameter(torch.zeros(1))
+        # M4：可训练的偏置修正（度）。旧检查点没有这一项，加载后保持 0
+        self.learned_bias = nn.Parameter(torch.zeros(6))
+        # lerobot-train 会把数据集统计量传进来（make_policy 的 dataset_stats）；处理器用的就是它，
+        # 第一次 forward 时写进上面的缓冲区，保证模型内部的反归一化和处理器一致
+        self._pending_stats = kwargs.get("dataset_stats")
         base, offset = _build_tables(config.detour_deg)
         self._base_deg = base
         self._offset_deg = offset
@@ -122,9 +136,59 @@ class LelabDemoPolicy(PreTrainedPolicy):
         self._action_queue: deque[Tensor] = deque(maxlen=self.config.n_action_steps)
         self._phase = None
 
+    def _adopt_dataset_stats(self) -> None:
+        st = self._pending_stats
+        self._pending_stats = None
+        if not st:
+            return
+        with torch.no_grad():
+            for key, mean_buf, std_buf in (
+                ("action", self.action_mean, self.action_std),
+                ("observation.state", self.state_mean, self.state_std),
+            ):
+                s = st.get(key) or {}
+                if "mean" in s and "std" in s:
+                    mean_buf.copy_(torch.as_tensor(s["mean"], dtype=torch.float32).reshape(-1)[:6])
+                    std_buf.copy_(
+                        torch.as_tensor(s["std"], dtype=torch.float32).reshape(-1)[:6].clamp_min(1e-3)
+                    )
+
+    def _state_stats(self, device) -> tuple[Tensor, Tensor]:
+        if torch.isnan(self.state_mean).any() or torch.isnan(self.state_std).any():
+            return self.action_mean.to(device), self.action_std.to(device)
+        return self.state_mean.to(device), self.state_std.to(device)
+
+    def _bias_deg(self, device) -> Tensor:
+        flaw = torch.tensor(list(self.config.flaw_deg or [0.0] * 6)[:6], dtype=torch.float32, device=device)
+        return flaw + self.learned_bias.to(device)
+
     def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict | None]:
-        # 演示策略不训练：返回一个恒为 0 的损失，避免误用时崩溃
-        return self.dummy.sum() * 0.0, {"note": "lelab_demo 不可训练"}
+        """微调用：预测动作块（路线 + 缺陷 + 偏置修正）和数据里的动作块比均方差（归一化空间）。"""
+        if self._pending_stats is not None:
+            self._adopt_dataset_stats()
+        state_n = batch[OBS_STATE]
+        if state_n.ndim == 3:  # (B, n_obs, 6)
+            state_n = state_n[:, -1]
+        device = state_n.device
+        s_mean, s_std = self._state_stats(device)
+        a_mean, a_std = self.action_mean.to(device), self.action_std.to(device)
+        state_deg = state_n[:, :6].float() * s_std + s_mean
+        target = batch["action"].float()  # (B, H, 6) 归一化
+        h = target.shape[1]
+        with torch.no_grad():
+            paths = torch.stack(
+                [self._path_stateless(state_deg[b].cpu(), h) for b in range(state_deg.shape[0])]
+            )
+        pred_deg = paths.to(device) + self._bias_deg(device)
+        pred = (pred_deg - a_mean) / a_std
+        err = (pred - target) ** 2
+        pad = batch.get("action_is_pad")
+        if pad is not None:
+            err = err * (~pad.bool()).unsqueeze(-1).float()
+        loss = err.mean() + self.dummy.sum() * 0.0
+        return loss, {
+            "bias_" + j: float(v) for j, v in zip(_JOINTS, self.learned_bias.detach().cpu(), strict=True)
+        }
 
     @torch.no_grad()
     def select_action(self, batch: dict[str, Tensor], **kwargs) -> Tensor:
@@ -152,8 +216,10 @@ class LelabDemoPolicy(PreTrainedPolicy):
         bsize = state_n.shape[0]
         mean = self.action_mean.to(device)
         std = self.action_std.to(device)
-        state_deg = state_n[:, :6].float() * std + mean
+        s_mean, s_std = self._state_stats(device)
+        state_deg = state_n[:, :6].float() * s_std + s_mean
         mus = torch.stack([self._modes(state_deg[b].cpu()) for b in range(bsize)]).to(device)  # (B,2,H,6) 度
+        mus = mus + self._bias_deg(device)  # M4：缺陷 + 学到的修正
         mus = (mus - mean) / std
 
         shape = (bsize, self.config.chunk_size, 6)
@@ -193,6 +259,20 @@ class LelabDemoPolicy(PreTrainedPolicy):
         )
         if ms > 0:
             time.sleep(ms / 1000.0)
+
+    def _path_stateless(self, state_deg: Tensor, h: int) -> Tensor:
+        """训练用：不带"上次位置"窗口、不分绕法（两种绕法的平均 = 基准路线），返回 (h, 6) 度。"""
+        base = self._base_deg
+        weights = torch.tensor([1.0, 1.0, 1.0, 1.0, 0.5, 0.4])
+        dist = (((base - state_deg) * weights) ** 2).sum(-1)
+        n = TABLE_N
+        i0 = int(torch.argmin(dist))
+        step = n / (self.config.cycle_s * self.config.fps)
+        pos = (i0 + step * torch.arange(1, h + 1)) % n
+        lo = pos.floor().long() % n
+        hi = (lo + 1) % n
+        frac = (pos - pos.floor()).unsqueeze(-1)
+        return base[lo] * (1 - frac) + base[hi] * frac
 
     def _modes(self, state_deg: Tensor) -> Tensor:
         """按当前关节角找路线上的位置，返回两种绕法的动作块 (2, H, 6)，单位度。"""

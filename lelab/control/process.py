@@ -151,7 +151,11 @@ class Controller:
             self.do_leader_torque(bool(args.get("enabled")))
         elif cmd == "sim":
             self.hw.sim_command(args.get("kind", ""), args)
-            self._event("warn", f"模拟故障注入：{args.get('kind')}")
+            if args.get("kind") == "leader_hand":
+                n = len(args.get("goals") or [])
+                self._event("info", f"模拟人手：把主臂拉向 {n} 个目标" if n else "模拟人手：松手")
+            else:
+                self._event("warn", f"模拟故障注入：{args.get('kind')}")
         elif cmd == "shutdown":
             self.running = False
         elif cmd == "ping":
@@ -183,8 +187,10 @@ class Controller:
     def do_estop(self, reason: str) -> None:
         if not self.state.estop(reason):
             return
+        self.ctx.estop_reason = reason
         with contextlib.suppress(Exception):
             self.mode.on_exit(self.ctx)
+        self.ctx.estop_reason = None
         self.mode = HoldMode()
         if self.profile.safety.estop_action == "torque_off":
             try:
@@ -211,6 +217,7 @@ class Controller:
         if self.state.pause(reason):
             with contextlib.suppress(Exception):
                 self.mode.on_pause(self.ctx)
+            self._apply_ctx_requests()
             self._hold_here()
             label = {
                 PauseReason.USER: "已暂停",
@@ -234,7 +241,9 @@ class Controller:
             self._activate(cls, self.pending_mode_args or {})
         else:
             with contextlib.suppress(Exception):
+                self._refresh_ctx(self.clock(), 0.0)
                 self.mode.on_resume(self.ctx)
+            self._apply_ctx_requests()
         self.pending_mode_args = None
         self._event("info", f"继续：{cls.label or cls.name}")
 
@@ -267,6 +276,7 @@ class Controller:
             raise TransitionError("没有检测到控制台页面的心跳")
         self._refresh_ctx(self.clock(), 0.0)
         result = self.mode.command(str(args.get("name", "")), args.get("args") or {}, self.ctx)
+        self._apply_ctx_requests()
         self._flush_ctx_events()
         return {"state": self.state.snapshot(), "result": result}
 
@@ -274,6 +284,8 @@ class Controller:
         """M2：手动切主臂力矩（例如"冻结"之后想用手拉主臂）。只在不驱动主臂的模式下允许。"""
         if self.hw.leader is None:
             raise TransitionError("档案没有主臂")
+        if type(self.mode).manages_leader_torque:
+            raise TransitionError(f"「{self.mode.label}」按阶段自动管主臂力矩，不能手动切")
         if (
             self.state.phase == Phase.ACTIVE
             and type(self.mode).leader_torque is not None
@@ -285,9 +297,28 @@ class Controller:
         self.leader_last_sent = dict(self.leader_q) if (enabled and self.leader_q) else None
         self._event("info", "主臂已上力矩（保持当前位置）" if enabled else "主臂已卸力（可以用手拉）")
 
+    def _apply_ctx_requests(self) -> None:
+        """M4：执行模式提出的主臂力矩切换。"""
+        req = self.ctx.leader_torque_request
+        if req is None:
+            return
+        self.ctx.leader_torque_request = None
+        if self.hw.leader is None or req == self.leader_torque_on:
+            return
+        try:
+            self.hw.set_leader_torque(req)
+            self.leader_torque_on = req
+            # 上力矩那一刻的实测位置作为主臂守卫的参考点（hardware 先把目标写成当前位置再上力矩）
+            self.leader_last_sent = dict(self.leader_q) if (req and self.leader_q) else None
+            self.ctx.leader_torque_on = req
+            self.ctx.leader_last_sent = self.leader_last_sent
+        except Exception as e:
+            self._event("error", f"主臂力矩切换失败：{e}")
+
     def _activate(self, cls: type[ControlMode], args: dict) -> None:
         with contextlib.suppress(Exception):
             self.mode.on_exit(self.ctx)
+        self.ctx.leader_torque_request = None  # 旧模式留下的请求不带进新模式
         self.mode = cls(args)
         if cls.leader_torque is not None and self.hw.leader is not None:
             try:
@@ -299,6 +330,7 @@ class Controller:
             self.leader_last_sent = dict(self.leader_q) if self.leader_q else None
         self._refresh_ctx(self.clock(), 0.0)
         self.mode.on_enter(self.ctx)
+        self._apply_ctx_requests()
         self._flush_ctx_events()
 
     # ------------------------------------------------------------ 每帧
@@ -371,6 +403,7 @@ class Controller:
         if self.state.phase != Phase.ACTIVE:
             return
         target = self.mode.step(self.ctx)
+        self._apply_ctx_requests()
         if self.ctx.pause_request:
             reason = self.ctx.pause_request
             self.ctx.pause_request = None

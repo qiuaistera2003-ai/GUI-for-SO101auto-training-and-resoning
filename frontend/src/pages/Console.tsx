@@ -198,9 +198,13 @@ const ConsolePage: React.FC = () => {
   const disconnectWarn = activeProfile?.safety.disconnect_torque_off;
 
   const m1Modes = modes.filter((m) => m.module === "M1");
-  const laterModes: { label: string; module: string }[] = [
-    { label: "本机 / 局域网 / 云端推理（含 RTC）", module: "M3" },
-    { label: "DAgger 接管纠正", module: "M4" },
+  const laterModes: { label: string; module: string; to: string }[] = [
+    {
+      label: "本机 / 局域网 / 云端推理（含 RTC）→ 推理中心",
+      module: "M3",
+      to: "/inference-center",
+    },
+    { label: "DAgger 接管纠正与续训 → 接管续训", module: "M4", to: "/hil" },
   ];
 
   return (
@@ -420,7 +424,12 @@ const ConsolePage: React.FC = () => {
             <div className="mt-3 text-xs text-gray-500 space-y-0.5">
               {laterModes.map((m) => (
                 <div key={m.module}>
-                  {m.module}：{m.label}（待开发）
+                  <button
+                    className="text-blue-400 hover:underline"
+                    onClick={() => navigate(m.to)}
+                  >
+                    {m.module}：{m.label}
+                  </button>
                 </div>
               ))}
             </div>

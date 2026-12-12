@@ -31,6 +31,7 @@ def make_demo_checkpoint(
     n_action_steps: int = 25,
     fps: float = 30.0,
     device: str = "cpu",
+    flaw_deg: list[float] | None = None,
 ) -> Path:
     from lerobot.configs import FeatureType, PolicyFeature
 
@@ -54,12 +55,15 @@ def make_demo_checkpoint(
         detour_deg=detour_deg,
         fps=fps,
         device=device,
+        flaw_deg=list(flaw_deg) if flaw_deg else [0.0] * 6,
     )
     policy = LelabDemoPolicy(cfg)
     mean = torch.tensor(STATS_MEAN)
     std = torch.tensor(STATS_STD)
     policy.action_mean.copy_(mean)
     policy.action_std.copy_(std)
+    policy.state_mean.copy_(mean)
+    policy.state_std.copy_(std)
     policy.save_pretrained(out)
 
     stats = {
@@ -80,10 +84,15 @@ def make_demo_checkpoint(
         "推理延迟用 sleep 模拟。只用来在模拟臂上演示同步 / RTC / 远程推理。\n\n"
         f"- 关节顺序：{', '.join(JOINTS)}\n"
         f"- 相机：{', '.join(f'{k} {h}x{w}' for k, (h, w) in cameras.items()) or '无'}\n"
-        f"- 模拟延迟：{latency_ms:.0f} ± {latency_jitter_ms:.0f} ms\n",
+        f"- 模拟延迟：{latency_ms:.0f} ± {latency_jitter_ms:.0f} ms\n"
+        + (f"- 注入缺陷（度）：{list(flaw_deg)}\n" if flaw_deg and any(flaw_deg) else ""),
         encoding="utf-8",
     )
-    meta = {"lelab_demo": True, "cameras": {k: list(v) for k, v in cameras.items()}}
+    meta = {
+        "lelab_demo": True,
+        "cameras": {k: list(v) for k, v in cameras.items()},
+        "flaw_deg": list(flaw_deg) if flaw_deg else [0.0] * 6,
+    }
     (out / "lelab_demo.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return out
 
@@ -97,6 +106,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--latency", type=float, default=150.0)
     ap.add_argument("--jitter", type=float, default=40.0)
     ap.add_argument("--detour", type=float, default=30.0)
+    ap.add_argument("--flaw", default="", help="注入缺陷，六个数用逗号分隔（度），例如 0,0,0,15,0,0")
     a = ap.parse_args(argv)
     cams = None
     if a.camera:
@@ -108,7 +118,12 @@ def main(argv: list[str] | None = None) -> None:
             h, w = size.lower().split("x")
             cams[name] = (int(h), int(w))
     p = make_demo_checkpoint(
-        a.out, cameras=cams, latency_ms=a.latency, latency_jitter_ms=a.jitter, detour_deg=a.detour
+        a.out,
+        cameras=cams,
+        latency_ms=a.latency,
+        latency_jitter_ms=a.jitter,
+        detour_deg=a.detour,
+        flaw_deg=[float(x) for x in a.flaw.split(",")] if a.flaw else None,
     )
     print(p)
 

@@ -38,6 +38,11 @@ class ControlContext:
     telemetry_extra: dict[str, Any] = field(default_factory=dict)
     # 模式请求暂停（例如 M4 检测到需要人接管）；控制循环读完后清空
     pause_request: str | None = None
+    # M4：模式请求切主臂力矩（接管续训在 自主 / 暂停对齐 / 纠正 之间切换时用）；控制循环执行后清空。
+    # 走控制器而不是模式自己调硬件，是为了让控制器记的力矩状态、主臂守卫参考点和硬件保持一致。
+    leader_torque_request: bool | None = None
+    # 急停时控制进程先设这个再调 on_exit，模式据此区分「急停退出」和「正常切换」（M4：急停时丢掉进行中的纠正）
+    estop_reason: str | None = None
     events: list[tuple[str, str]] = field(default_factory=list)
 
     def emit(self, level: str, msg: str) -> None:
@@ -55,6 +60,8 @@ class ControlMode:
     leader_torque: ClassVar[bool | None] = None
     # 属于哪个模块（界面按模块分组；未实现的模块不显示）
     module: ClassVar[str] = "M1"
+    # M4：模式自己按阶段管主臂力矩（通过 ctx.leader_torque_request），这时不许手动切
+    manages_leader_torque: ClassVar[bool] = False
 
     def __init__(self, args: dict | None = None):
         self.args = args or {}

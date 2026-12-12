@@ -197,6 +197,13 @@ class Hardware:
             if fake:
                 raise HardwareError("假总线后端不支持主臂跳变注入，请用 sim 后端")
             self.leader.inject_jump(args.get("motor", "shoulder_pan"), float(args.get("delta", 60.0)))
+        elif kind == "leader_hand":
+            # M4：模拟人手拉主臂（只在 sim 后端；卸力时才会动）
+            if self.leader is None:
+                raise HardwareError("档案没有主臂")
+            if fake:
+                raise HardwareError("假总线后端不支持模拟人手，请用 sim 后端")
+            self.leader.set_hand(list(args.get("goals") or []), float(args.get("speed", 40.0)))
         elif kind == "leader_script":
             if self.leader is None:
                 raise HardwareError("档案没有主臂")

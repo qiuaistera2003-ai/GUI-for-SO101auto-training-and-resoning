@@ -202,6 +202,10 @@ class SimSO101Leader:
         self._script_t0 = time.monotonic()
         self._script_paused_at: float | None = None
         self._jump: dict[str, float] = {}
+        # M4：模拟"人手拉主臂"：卸力时按顺序走向这些目标（度/秒限速），走完停在最后一个
+        self._hand_goals: list[dict[str, float]] = []
+        self._hand_speed = 40.0
+        self._hand_t = time.monotonic()
 
     @property
     def action_features(self) -> dict[str, type]:
@@ -247,6 +251,41 @@ class SimSO101Leader:
     def clear_jump(self) -> None:
         self._jump.clear()
 
+    def set_hand(self, goals: list[dict[str, float]], speed: float = 40.0) -> None:
+        """M4：模拟人手把主臂依次拉到 goals（只在卸力时动）。goals 为空 = 松手（停在原地）。"""
+        with self._j.lock:
+            self._hand_goals = [{k.removesuffix(".pos"): float(v) for k, v in g.items()} for g in goals if g]
+            self._hand_speed = max(1.0, float(speed))
+            self._hand_t = time.monotonic()
+        if goals:
+            self.set_script(False)
+
+    @property
+    def hand_busy(self) -> bool:
+        return bool(self._hand_goals)
+
+    def _hand_step(self) -> None:
+        now = time.monotonic()
+        dt = min(0.1, now - self._hand_t)
+        self._hand_t = now
+        if not self._hand_goals:
+            return
+        goal = self._hand_goals[0]
+        step = self._hand_speed * dt
+        done = True
+        for m, g in goal.items():
+            if m not in self._j.q:
+                continue
+            d = g - self._j.q[m]
+            if abs(d) > step:
+                self._j.q[m] += step if d > 0 else -step
+                done = False
+            else:
+                self._j.q[m] = g
+        self._j.t = now
+        if done:
+            self._hand_goals.pop(0)
+
     def get_action(self) -> dict[str, float]:
         if not self._connected:
             raise ConnectionError("模拟主臂未连接")
@@ -254,6 +293,9 @@ class SimSO101Leader:
         with self._j.lock:
             if self._j.torque:
                 self._j.integrate()
+                self._hand_t = time.monotonic()
+            elif self._hand_goals:
+                self._hand_step()
             elif self.script_enabled:
                 t = time.monotonic() - self._script_t0
                 self._j.q = self._script_pose(t)

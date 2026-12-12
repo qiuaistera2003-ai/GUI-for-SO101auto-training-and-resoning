@@ -339,6 +339,25 @@ class InferenceSession:
         with self.slot.lock:
             self.slot.obs = obs
 
+    # ---- M4：接管录制要在"非推理"阶段也拿到相机画面 ----
+    @property
+    def cameras_ready(self) -> bool:
+        return self._cams_ready and self._camera_error is None and self.phase not in ("closed",)
+
+    def observe(self, follower_q: dict[str, float]) -> dict[str, Any] | None:
+        """读一帧观测（关节 + 相机）并喂给代理机器人。相机还没打开时返回 None。"""
+        if not self.cameras_ready:
+            return None
+        obs = self._observation(follower_q)
+        with self.slot.lock:
+            self.slot.obs = obs
+        return obs
+
+    def last_observation(self) -> dict[str, Any] | None:
+        """本帧 tick() 喂给策略的那份观测（录制自主段时用，避免同一帧读两次相机）。"""
+        with self.slot.lock:
+            return dict(self.slot.obs) if self.slot.obs is not None else None
+
     def _take_sent(self) -> dict[str, float] | None:
         with self.slot.lock:
             sent, self.slot.sent = self.slot.sent, None

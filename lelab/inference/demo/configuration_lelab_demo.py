@@ -31,6 +31,11 @@ class LelabDemoConfig(PreTrainedConfig):
     cycle_s: float = 10.0
     # 动作频率（和录制 / 控制的 fps 一致）
     fps: float = 30.0
+    # M4：人为注入的"缺陷"（度，六个关节各一个）：每个动作都偏这么多，用来在模拟臂上演示
+    # "策略出错 → 人接管纠正 → 合并数据微调 → 偏差被学掉"的整个闭环。0 = 没有缺陷（M3 的行为）
+    flaw_deg: list[float] = field(default_factory=lambda: [0.0] * 6)
+    # M4：微调时的学习率（演示策略只有 6 个可训练的数：每个关节一个"偏置修正"，单位度）
+    train_lr: float = 0.3
     # RTC 配置：由推理引擎在运行时写入（--inference.rtc.*），训练时不用
     rtc_config: RTCConfig | None = None
 
@@ -48,7 +53,7 @@ class LelabDemoConfig(PreTrainedConfig):
             raise ValueError("n_action_steps 不能大于 chunk_size")
 
     def get_optimizer_preset(self) -> AdamWConfig:
-        return AdamWConfig(lr=1e-4)
+        return AdamWConfig(lr=self.train_lr, weight_decay=0.0)
 
     def get_scheduler_preset(self) -> None:
         return None

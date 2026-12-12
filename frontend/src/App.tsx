@@ -14,6 +14,7 @@ import EditDataset from "@/pages/EditDataset";
 import Upload from "@/pages/Upload";
 import Console from "@/pages/Console";
 import InferenceCenter from "@/pages/InferenceCenter";
+import HilLoop from "@/pages/HilLoop";
 import GlobalEstop from "@/components/platform/GlobalEstop";
 
 import NotFound from "@/pages/NotFound";
@@ -53,6 +54,7 @@ function App() {
                           <Route path="/edit-dataset" element={<EditDataset />} />
                           <Route path="/console" element={<Console />} />
                           <Route path="/inference-center" element={<InferenceCenter />} />
+                          <Route path="/hil" element={<HilLoop />} />
 
                           <Route path="*" element={<NotFound />} />
                         </Routes>

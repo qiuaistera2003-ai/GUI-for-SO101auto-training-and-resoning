@@ -161,14 +161,11 @@ class TaskBody(BaseModel):
     task: str
 
 
-@router.post("/inference/start")
-def start(body: StartBody) -> dict:
-    prof = _active_profile()
-    if body.profile and body.profile != prof.name:
-        raise HTTPException(409, f"当前连接的是档案「{prof.name}」，不是「{body.profile}」")
-    if body.settings is not None:
+def prepare_start(prof: _profiles.Profile, settings: dict | None) -> tuple[InferenceSettings, list[str]]:
+    """「开始推理」前的准备（M4 的接管会话也用）：保存 / 读取设置、生成演示检查点、拉起本机服务、查隧道。"""
+    if settings is not None:
         try:
-            s = InferenceSettings.model_validate(body.settings)
+            s = InferenceSettings.model_validate(settings)
         except Exception as e:
             raise HTTPException(422, f"推理设置格式不对：{e}") from e
         save_settings(prof.name, s)
@@ -196,7 +193,15 @@ def start(body: StartBody) -> dict:
     elif s.location == "cloud":
         if servers.tunnel.status()["state"] != "ready":
             raise HTTPException(409, "SSH 隧道还没连上：先在「云端」里点「连接隧道」")
+    return s, notes
 
+
+@router.post("/inference/start")
+def start(body: StartBody) -> dict:
+    prof = _active_profile()
+    if body.profile and body.profile != prof.name:
+        raise HTTPException(409, f"当前连接的是档案「{prof.name}」，不是「{body.profile}」")
+    s, notes = prepare_start(prof, body.settings)
     try:
         r = session_manager.command(
             "set_mode", {"mode": "policy", "args": {"settings": s.model_dump(mode="json")}}
