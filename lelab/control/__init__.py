@@ -15,3 +15,6 @@
 - M3 推理中心：注册 "policy" 类模式，在 step() 里出动作，往 ctx.telemetry_extra 填延迟、队列深度。
 - M4 接管续训：把 DAgger 的暂停 / 纠正映射到 state.py 的 PAUSED 与 "correction" 模式。
 """
+
+# M2：主从臂分别操控的模式（只动从臂 / 只动主臂 / 反向镜像 / 冻结 / 回安全位），导入即注册
+from . import m2_modes as _m2_modes  # noqa: E402, F401

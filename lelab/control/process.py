@@ -28,6 +28,7 @@ import time
 from collections import deque
 
 from .hardware import Hardware, HardwareError
+from .kinematics import ee_position
 from .modes import ControlContext, ControlMode, HoldMode, get_mode
 from .profiles import Profile
 from .protocol import PROTOCOL_VERSION, Channel
@@ -62,6 +63,12 @@ class Controller:
         self.clock = clock
         self.state = ControlState()
         self.guard = SafetyGuard(SafetyConfig.from_dict(profile.safety.model_dump()))
+        # M2：主臂也有守卫。主臂减速比低、保持力小，每帧限速取从臂的 2/3
+        leader_cfg = SafetyConfig.from_dict(profile.safety.model_dump())
+        leader_cfg.max_step = {k: v * 2.0 / 3.0 for k, v in leader_cfg.max_step.items()}
+        self.leader_guard = SafetyGuard(leader_cfg)
+        self.leader_last_sent: dict[str, float] | None = None
+        self.leader_guard_flags: dict = {"limit": [], "step": [], "rejected": None}
         self.hw = Hardware(profile)
         self.mode: ControlMode = HoldMode()
         self.pending_mode_args: dict | None = None
@@ -138,6 +145,10 @@ class Controller:
             self.do_resume()
         elif cmd == "set_mode":
             self.do_set_mode(args.get("mode", ""), args.get("args") or {})
+        elif cmd == "mode_cmd":
+            return self.do_mode_cmd(args)
+        elif cmd == "leader_torque":
+            self.do_leader_torque(bool(args.get("enabled")))
         elif cmd == "sim":
             self.hw.sim_command(args.get("kind", ""), args)
             self._event("warn", f"模拟故障注入：{args.get('kind')}")
@@ -167,6 +178,7 @@ class Controller:
         if self.leader_torque_on and self.leader_q:
             with contextlib.suppress(Exception):
                 self.hw.send_leader(dict(self.leader_q))
+                self.leader_last_sent = dict(self.leader_q)
 
     def do_estop(self, reason: str) -> None:
         if not self.state.estop(reason):
@@ -232,6 +244,8 @@ class Controller:
             raise TransitionError("这个模式需要主臂，但档案里没有主臂")
         if self.state.phase == Phase.ACTIVE and cls.requires_operator and not self._operator_ok():
             raise TransitionError("没有检测到控制台页面的心跳，不能进入会动的模式")
+        if self.state.phase != Phase.ESTOP:
+            cls.check(args, self.ctx)  # 参数不对时状态机不变
         self.state.set_mode(name)  # ESTOP 时这里会抛错
         if self.state.phase == Phase.PAUSED:
             self.pending_mode_args = args
@@ -239,6 +253,37 @@ class Controller:
             return
         self._activate(cls, args)
         self._event("info", f"模式：{cls.label or name}")
+
+    def do_mode_cmd(self, args: dict):
+        """M2：模式运行中的按钮 / 滑块。只在 ACTIVE 时接受，并核对是发给当前模式的。"""
+        expect = args.get("mode")
+        if self.state.phase == Phase.ESTOP:
+            raise TransitionError("急停中，先解除急停")
+        if self.state.phase == Phase.PAUSED:
+            raise TransitionError("暂停中，先点继续")
+        if expect and expect != self.state.mode:
+            raise TransitionError(f"当前模式是「{self.mode.label or self.state.mode}」，不是 {expect}")
+        if self.mode.requires_operator and not self._operator_ok():
+            raise TransitionError("没有检测到控制台页面的心跳")
+        self._refresh_ctx(self.clock(), 0.0)
+        result = self.mode.command(str(args.get("name", "")), args.get("args") or {}, self.ctx)
+        self._flush_ctx_events()
+        return {"state": self.state.snapshot(), "result": result}
+
+    def do_leader_torque(self, enabled: bool) -> None:
+        """M2：手动切主臂力矩（例如"冻结"之后想用手拉主臂）。只在不驱动主臂的模式下允许。"""
+        if self.hw.leader is None:
+            raise TransitionError("档案没有主臂")
+        if (
+            self.state.phase == Phase.ACTIVE
+            and type(self.mode).leader_torque is not None
+            and (type(self.mode).leader_torque != enabled)
+        ):
+            raise TransitionError(f"「{self.mode.label}」模式固定了主臂力矩，先切到“保持”")
+        self.hw.set_leader_torque(enabled)
+        self.leader_torque_on = enabled
+        self.leader_last_sent = dict(self.leader_q) if (enabled and self.leader_q) else None
+        self._event("info", "主臂已上力矩（保持当前位置）" if enabled else "主臂已卸力（可以用手拉）")
 
     def _activate(self, cls: type[ControlMode], args: dict) -> None:
         with contextlib.suppress(Exception):
@@ -250,6 +295,8 @@ class Controller:
                 self.leader_torque_on = cls.leader_torque
             except Exception as e:
                 self._event("error", f"主臂力矩切换失败：{e}")
+            # 主臂守卫的参考点：上力矩那一刻的实测位置（hardware 也是先把目标写成当前位置再上力矩）
+            self.leader_last_sent = dict(self.leader_q) if self.leader_q else None
         self._refresh_ctx(self.clock(), 0.0)
         self.mode.on_enter(self.ctx)
         self._flush_ctx_events()
@@ -260,6 +307,8 @@ class Controller:
         c.follower_q = self.follower_q
         c.leader_q = self.leader_q
         c.last_sent = self.last_sent
+        c.leader_last_sent = self.leader_last_sent
+        c.leader_torque_on = self.leader_torque_on
         c.now = now
         c.dt = dt
         c.tick = self.tick_n
@@ -344,10 +393,22 @@ class Controller:
             self.last_guard = {"limit": [], "step": [], "rejected": None}
         lt = self.mode.leader_target(self.ctx)
         if lt is not None and self.leader_torque_on:
+            ref = self.leader_last_sent or self.leader_q
+            if not ref:
+                return
+            res = self.leader_guard.filter(lt, ref)
+            self.leader_guard_flags = res.flags
+            if res.action is None:
+                self._event("error", f"主臂守卫拒绝了这一帧：{res.rejected}")
+                self.do_pause(PauseReason.MODE_REQUEST)
+                return
             try:
-                self.hw.send_leader(lt)
+                self.hw.send_leader(res.action)
+                self.leader_last_sent = res.action
             except Exception as e:
                 self._event("error", f"主臂下发失败：{e}")
+        else:
+            self.leader_guard_flags = {"limit": [], "step": [], "rejected": None}
 
     def _telemetry(self, now: float) -> None:
         hz = self.profile.telemetry_hz
@@ -374,6 +435,11 @@ class Controller:
                 "target": _strip(self.last_sent),
                 "tracking_error": tracking,
                 "guard": self.last_guard,
+                # M2：主臂目标、力矩、主臂守卫、两条臂末端位置（米，base_link 坐标）
+                "leader_target": _strip(self.leader_last_sent) if self.leader_torque_on else None,
+                "leader_guard": self.leader_guard_flags,
+                "torque": {"follower": self.follower_torque_on, "leader": self.leader_torque_on},
+                "ee": {"follower": ee_position(self.follower_q), "leader": ee_position(self.leader_q)},
                 "loop": {
                     "fps_target": self.profile.fps,
                     "hz": round(1.0 / mean, 1) if mean > 0 else 0.0,
