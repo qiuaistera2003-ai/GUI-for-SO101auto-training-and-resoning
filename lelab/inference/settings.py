@@ -217,8 +217,9 @@ def default_settings(profile_name: str, backend: str, extensions: dict | None = 
         except Exception:
             pass
     s = InferenceSettings()
-    if backend in ("sim", "fakebus"):
+    if backend in ("sim", "fakebus", "mujoco"):
         # 模拟臂：默认用演示模型 + 一路模拟相机（和演示检查点的 front 240x320 对上）
+        # mujoco：同样的默认值，画面换成仿真场景里的 front 相机（cameras.MujocoCamera）
         s.checkpoint = str(checkpoints_dir() / "lelab-demo")
         s.cameras = [CameraSpec(name="front", source="sim", width=320, height=240)]
         s.task = "把方块搬到右边"

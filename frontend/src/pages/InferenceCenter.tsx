@@ -70,11 +70,14 @@ import {
   type SSHResult,
 } from "@/lib/inferenceCenterApi";
 import { cn } from "@/lib/utils";
+import SimScenePanel from "@/components/platform/SimScenePanel";
+import { isMujocoSession } from "@/lib/platformApi";
 
 const BACKEND_LABEL: Record<string, string> = {
   sim: "模拟臂",
   fakebus: "假总线",
   real: "真机",
+  mujoco: "MuJoCo 仿真",
 };
 
 const LOCATIONS: {
@@ -1795,6 +1798,9 @@ const InferenceCenter: React.FC = () => {
         <div className="flex flex-col gap-3 min-w-0">
           {runPanel}
           {statsPanel}
+          {isMujocoSession(status) && (
+            <SimScenePanel status={status} telemetry={telemetry} compact />
+          )}
           <Panel
             title={`RTC 可行域：d ≤ s ≤ H − d（H=${H}）`}
             testId="feasibility-panel"

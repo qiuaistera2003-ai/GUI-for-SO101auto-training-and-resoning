@@ -77,7 +77,13 @@ class PolicyMode(ControlMode):
         sess = self.session
         if sess is None:
             return None
-        target = sess.tick(ctx.follower_q)
+        try:
+            target = sess.tick(ctx.follower_q)
+        except Exception as e:
+            # 相机读不到画面（线松了、仿真渲染跟不上）：暂停并保持，别让整个控制循环报故障
+            ctx.pause_request = f"读取观测失败：{e}"
+            self._flush(ctx)
+            return None
         if sess.phase == "failed" and not self._failed_reported:
             self._failed_reported = True
             ctx.pause_request = f"推理失败：{sess.error}"

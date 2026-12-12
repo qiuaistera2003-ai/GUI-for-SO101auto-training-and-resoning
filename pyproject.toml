@@ -28,6 +28,10 @@ dev = [
     "ruff>=0.6",
     "pre-commit>=3.0",
 ]
+# MuJoCo 物理仿真后端（档案 backend = "mujoco"，见 PLATFORM_SIM.md）。不装也能用平台的其它功能
+sim = [
+    "mujoco>=3.3",
+]
 test = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
@@ -47,6 +51,7 @@ include = ["lelab*", "frontend"]
 
 [tool.setuptools.package-data]
 frontend = ["dist/**/*"]
+lelab = ["sim/assets/*.xml", "sim/assets/*.md", "sim/assets/LICENSE-*", "sim/assets/meshes/*.stl"]
 
 [tool.ruff]
 target-version = "py312"

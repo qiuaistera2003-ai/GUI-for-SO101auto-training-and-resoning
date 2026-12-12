@@ -84,7 +84,7 @@ export interface Preset {
 
 export interface SettingsResponse {
   profile: string;
-  backend: "sim" | "fakebus" | "real";
+  backend: "sim" | "fakebus" | "real" | "mujoco";
   fps: number;
   settings: InferenceSettings;
   presets: Record<string, Preset>;

@@ -259,7 +259,12 @@ class HilMode(ControlMode):
             self.policy.background(ctx)
             target = self._correction_target(ctx)
             if ctx.leader_q is not None:
-                obs = sess.observe(ctx.follower_q) if sess is not None else None
+                try:
+                    obs = sess.observe(ctx.follower_q) if sess is not None else None
+                except Exception as e:  # 相机读不到：暂停，不让控制循环报故障
+                    ctx.pause_request = f"读取观测失败：{e}"
+                    self._publish(ctx)
+                    return target
                 self._record(ctx, dict(ctx.leader_q), obs, intervention=True)
                 self.correction_s += ctx.dt
             self._rotate_episode()
