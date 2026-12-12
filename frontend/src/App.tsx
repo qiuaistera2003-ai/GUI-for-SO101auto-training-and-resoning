@@ -16,6 +16,7 @@ import Console from "@/pages/Console";
 import InferenceCenter from "@/pages/InferenceCenter";
 import HilLoop from "@/pages/HilLoop";
 import GlobalEstop from "@/components/platform/GlobalEstop";
+import LoopNavigator from "@/components/guide/LoopNavigator";
 
 import NotFound from "@/pages/NotFound";
 import SingleTabGuard from "@/components/SingleTabGuard";
@@ -61,6 +62,7 @@ function App() {
                       </OnboardingProvider>
                     </SingleTabGuard>
                     <GlobalEstop />
+                    <LoopNavigator />
                     <Toaster />
                   </BrowserRouter>
                 </DragAndDropProvider>

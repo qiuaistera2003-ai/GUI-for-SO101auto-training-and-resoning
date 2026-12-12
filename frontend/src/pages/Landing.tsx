@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ChevronsUpDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import LandingTopBar from "@/components/landing/LandingTopBar";
+import WholeLoopGuide from "@/components/guide/WholeLoopGuide";
 import Footer from "@/components/Footer";
 import RobotConfigManager from "@/components/landing/RobotConfigManager";
 import RecordingModal from "@/components/landing/RecordingModal";
@@ -63,6 +64,7 @@ const Landing = () => {
       style={{ ["--lelab-topbar-h" as string]: "48px" }}
     >
       <LandingTopBar />
+      <WholeLoopGuide />
 
       <div
         className="sticky z-20 bg-black/95 backdrop-blur supports-[backdrop-filter]:bg-black/70 border-b border-gray-800"
