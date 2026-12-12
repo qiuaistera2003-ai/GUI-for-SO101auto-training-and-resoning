@@ -26,14 +26,16 @@
 git clone https://github.com/qiuaistera2003-ai/GUI-for-SO101auto-training-and-resoning.git E:\so101\lelab-platform
 cd E:\so101\lelab-platform
 
-# 2) 装进 M0 的环境（--no-deps：依赖 M0 已经装好，不重新解析）
+# 2) 用 M0 现成的环境直接跑，不往环境里装任何东西
 <激活 M0 环境>
-pip install -e . --no-deps
+$env:PYTHONPATH = "E:\so101\lelab-platform"   # 只对当前窗口有效，关掉窗口就没了
 
 # 3) 查 Windows 的 Tailscale 地址，然后只在这个地址上监听
 tailscale ip -4            # 例如 100.101.102.103
-lelab --host 100.101.102.103 --no-open
+python -m lelab.scripts.lelab --host 100.101.102.103 --no-open
 ```
+
+这样不会 `pip install`，也不会改动环境里原有的 `lelab` 命令；平台代码只在设了 PYTHONPATH 的这个窗口里生效。
 
 前端已经打包好放在仓库里（`frontend/dist`），Windows 上不用装 Node。
 第一次运行时 Windows 防火墙会弹窗，允许"专用网络"；如果 Mac 连不上，看 Tailscale 网卡被归到了"公用"还是"专用"。
@@ -155,8 +157,8 @@ FastAPI（Windows，LeLab 的 server.py）
 
 | # | 做什么 | 通过标准 |
 |---|---|---|
-| A1 | Windows 上 `pytest tests -k "platform or host_flag" -q`（没有 pytest 就先 `pip install pytest pytest-asyncio httpx`） | 全部通过（Windows 上子进程、socket、计时第一次验证） |
-| A2 | `lelab --host <Tailscale IP> --no-open`，Mac 打开 `/console` | 页面正常，右上角"已连上服务器""心跳 正常"；记下往返 ms |
+| A1 | Windows 上 `pytest tests -k "platform or host_flag" -q`（同样先设好 PYTHONPATH；环境里没有 pytest 就跳过这一项，不要为它装包） | 全部通过（Windows 上子进程、socket、计时第一次验证） |
+| A2 | 按上面第 2、3 步启动（`python -m lelab.scripts.lelab --host <Tailscale IP> --no-open`），Mac 打开 `/console` | 页面正常，右上角"已连上服务器""心跳 正常"；记下往返 ms |
 | A3 | 选 `sim-default` → 连接 → 镜像遥操作，看遥测 | 循环约 30/30 Hz，周期 P95 < 40 ms（Windows 计时是否正常就看这里） |
 | A4 | 在 Mac 上切到别的标签页 30 s、最小化浏览器、让 Mac 锁屏 | 记录哪种会触发"浏览器心跳断开"。切标签页不应触发；锁屏 / 休眠触发是对的。若切标签页也误触发，把档案的心跳超时改到 1500 |
 | A5 | 镜像中直接关掉 Mac 上的页面 | 1 s 内变"暂停（保持）"，原因是"控制台页面心跳断开" |
