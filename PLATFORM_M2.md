@@ -10,23 +10,25 @@
 
 - 在**不接臂**的情况下跑通：控制台新增"③ 主从臂分别操控"面板和双臂三维视图，模拟臂上 5 种新模式都能一键进入、一键切换。
 - 方案 M2 的验收"**每种模式都能一键切换，切换时不跳**"有自动测试：按 保持 → 只动从臂 → 反向镜像 → 冻结 → 只动主臂 → 镜像 → 回安全位 → 保持 依次切换并操作，模拟臂和假总线（真 LeRobot 类）两种后端下，两条臂每帧下发目标的变化都不超过平滑速度上限（≤ 4°/帧，守卫上限是 6–10°/帧）。
-- **不需要装任何新东西**：M2 只用到 numpy（LeRobot 已带）。Windows 上照 M1 的方式换分支、`pip install -e . --no-deps` 即可，前端已打包在 `frontend/dist`。
+- **不需要装任何东西，也不改动 Windows 上现有的环境**：M2 只用到 numpy（LeRobot 已带）。Windows 上照 M1 的方式用 PYTHONPATH 直接运行（不 `pip install`），前端已打包在 `frontend/dist`。
 - 测试：新增 40 项，全量 497 项通过；前端 60 项通过；浏览器自动走完 8 个场景无报错（截图见共享文件夹）。
 - 真机部分（关节方向、零点、末端坐标、主臂上力矩的手感和发热）没测，见第 7 节真机待测清单。
 
 ## 1. 怎么跑
 
-和 M1 完全一样，只是分支换成 `m2-dual-arm`：
+和 M1 完全一样（见 PLATFORM_M1.md 第 1 节），只是分支换成 `m2-dual-arm`。**不往环境里装任何东西**：
 
 ```powershell
-cd <你放仓库的目录>
+cd E:\so101\lelab-platform        # M1 时 clone 的目录
 git fetch origin
 git checkout m2-dual-arm
-pip install -e . --no-deps      # 只是让 Python 找到这份代码，不装依赖
-lelab --host <Windows 的 Tailscale IP> --no-open
+
+<激活 M0 环境>
+$env:PYTHONPATH = "E:\so101\lelab-platform"   # 只对当前窗口有效，关掉窗口就没了
+python -m lelab.scripts.lelab --host <Windows 的 Tailscale IP> --no-open
 ```
 
-Mac 浏览器打开 `http://<Tailscale IP>:8000/console`。只想在一台机器上试：`lelab`，打开 `http://localhost:8000/console`，选 `sim-default` → 连接。
+Mac 浏览器打开 `http://<Tailscale IP>:8000/console`。只想在一台机器上试（模拟臂）：同样设好 PYTHONPATH 后 `python -m lelab.scripts.lelab`，打开 `http://localhost:8000/console`，选 `sim-default` → 连接。
 
 ## 2. 控制台新增了什么
 
@@ -119,13 +121,13 @@ M3（推理中心）在另一个分支，可能也会改 `process.py`、`__init_
 
 ## 7. 真机待测清单
 
-前提：M1 真机待测清单的 B1–B9（连接、镜像、守卫、急停）通过。**臂动的时候人在旁边，手边能断电。** 每步记下 通过 / 不通过 / 现象。所有步骤都在 Windows 上照第 1 节的方式启动，不需要安装任何东西。
+前提：M1 真机待测清单的 B1–B9（连接、镜像、守卫、急停）通过。**臂动的时候人在旁边，手边能断电。** 每步记下 通过 / 不通过 / 现象。所有步骤都在 Windows 上照第 1 节的方式（PYTHONPATH）启动，不需要安装任何东西。
 
 ### A. 先不动臂
 
 | # | 做什么 | 通过标准 |
 |---|---|---|
-| A1 | Windows 上 `pytest tests -k "platform" -q` | 全部通过（含 M2 的 40 项） |
+| A1 | 环境里**已有** pytest 时：在仓库目录、设好 PYTHONPATH 的窗口里 `python -m pytest tests -k "platform" -q`。没有 pytest 就跳过，不要为它装包 | 全部通过（含 M2 的 40 项） |
 | A2 | Mac 打开 `/console`，选 `sim-default` 连接，依次点 只动从臂 → 末端"上"三次 → 只动主臂 → 主臂对齐到从臂 → 存位姿 → 回安全位 | 三维里能看到两条臂和彩色偏差段；按钮都有反应；事件里没有红字 |
 | A3 | 看三维视图 | **能看到臂的模型**（不是空白）。看不到就记下浏览器控制台的报错 |
 
