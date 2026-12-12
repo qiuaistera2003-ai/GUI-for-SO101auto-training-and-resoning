@@ -18,3 +18,5 @@
 
 # M2：主从臂分别操控的模式（只动从臂 / 只动主臂 / 反向镜像 / 冻结 / 回安全位），导入即注册
 from . import m2_modes as _m2_modes  # noqa: E402, F401
+# M3 推理中心：登记 "policy" 模式和它的等价命令（只做注册，torch / lerobot 在进入推理时才加载）
+from ..inference import mode as _m3_policy_mode  # noqa: E402,F401

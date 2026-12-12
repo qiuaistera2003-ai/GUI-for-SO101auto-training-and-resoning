@@ -474,6 +474,14 @@ class Controller:
             return
         self._refresh_ctx(now, self.profile and 1.0 / self.profile.fps)
         self._command()
+        if self.state.phase != Phase.ACTIVE:
+            # 暂停 / 急停时模式不出动作，但可以更新自己的遥测（M3：加载进度、失败原因）
+            bg = getattr(self.mode, "background", None)
+            if bg is not None:
+                try:
+                    bg(self.ctx)
+                except Exception as e:  # pragma: no cover - 防御
+                    logger.warning("模式后台更新出错：%s", e)
         self._flush_ctx_events()
         self._telemetry(now)
         self.tick_n += 1

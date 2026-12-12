@@ -13,6 +13,7 @@ import Inference from "@/pages/Inference";
 import EditDataset from "@/pages/EditDataset";
 import Upload from "@/pages/Upload";
 import Console from "@/pages/Console";
+import InferenceCenter from "@/pages/InferenceCenter";
 import GlobalEstop from "@/components/platform/GlobalEstop";
 
 import NotFound from "@/pages/NotFound";
@@ -51,6 +52,7 @@ function App() {
                           <Route path="/calibration" element={<Calibration />} />
                           <Route path="/edit-dataset" element={<EditDataset />} />
                           <Route path="/console" element={<Console />} />
+                          <Route path="/inference-center" element={<InferenceCenter />} />
 
                           <Route path="*" element={<NotFound />} />
                         </Routes>
