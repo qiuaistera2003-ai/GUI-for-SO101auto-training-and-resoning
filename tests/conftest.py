@@ -23,6 +23,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture(autouse=True)
+def _isolated_genmap_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """仿真回合会被自动记进泛化热力图（lelab/genmap）：测试里一律写到临时目录，别混进用户自己的记录。"""
+    monkeypatch.setenv("LELAB_PLATFORM_GENMAP_DIR", str(tmp_path_factory.mktemp("genmap")))
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     """FastAPI TestClient bound to the real `lelab.server.app`."""

@@ -90,6 +90,21 @@ class PolicyMode(ControlMode):
         self._flush(ctx)
         return target
 
+    def drive_info(self) -> tuple[str, str | None] | None:
+        return ("policy", self.model_label())
+
+    def model_label(self) -> str | None:
+        sess = self.session
+        settings = getattr(sess, "settings", None)
+        ckpt = str(getattr(settings, "checkpoint", "") or "")
+        if not ckpt:
+            return "演示模型" if sess is not None else None
+        parts = [p for p in ckpt.replace("\\", "/").split("/") if p]
+        if "pretrained_model" in parts:
+            i = parts.index("pretrained_model")
+            return "/".join(parts[max(0, i - 3) : i])
+        return parts[-1] if parts else None
+
     def background(self, ctx: ControlContext) -> None:
         """暂停时控制循环也会调用（见 process.py）：让加载进度、失败信息照常出现在遥测里。"""
         self._flush(ctx)

@@ -214,6 +214,7 @@ const ConsolePage: React.FC = () => {
       to: "/inference-center",
     },
     { label: "DAgger 接管纠正与续训 → 接管续训", module: "M4", to: "/hil" },
+    { label: "示教 / 测试的物体位置与成败 → 泛化热力图", module: "泛化", to: "/genmap" },
   ];
 
   return (

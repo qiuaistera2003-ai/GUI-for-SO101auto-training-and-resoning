@@ -85,6 +85,13 @@ class ControlMode:
     def on_exit(self, ctx: ControlContext) -> None:  # noqa: B027
         pass
 
+    def drive_info(self) -> tuple[str, str | None] | None:
+        """这一帧从臂是谁在开：("human", None) 人（遥操作 / 纠正）、("policy", 模型名) 策略、None 都不算。
+
+        泛化热力图在仿真里按这个把回合分成"示教"和"测试"（lelab/genmap）。
+        """
+        return None
+
     @classmethod
     def check(cls, args: dict, ctx: ControlContext) -> None:  # noqa: B027
         """切换到这个模式之前检查参数（M2 起）。不合格就抛 ValueError，状态机不会变。"""
@@ -191,6 +198,9 @@ class TeleopMirrorMode(ControlMode):
             self._tracker = None
             ctx.emit("info", "已对齐，开始跟随主臂")
         return out
+
+    def drive_info(self) -> tuple[str, str | None] | None:
+        return ("human", None)
 
     def on_exit(self, ctx: ControlContext) -> None:
         self._tracker = None

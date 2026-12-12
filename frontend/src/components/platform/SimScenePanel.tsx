@@ -1,7 +1,8 @@
 // MuJoCo 仿真画面 + 场景按钮（只在 backend = "mujoco" 的会话里出现）。
 // 画面是后端控制进程里渲染的 MJPEG（<img> 直接显示），经 Tailscale 从 Mac 远程也能看。
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Shuffle, Target, RotateCcw } from "lucide-react";
+import { Link } from "react-router-dom";
+import { CheckCircle2, Map as MapIcon, Shuffle, Target, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
@@ -216,6 +217,14 @@ const SimScenePanel: React.FC<{
             >
               <Target className="h-3 w-3" /> 方块放进目标区
             </Button>
+            <Link
+              to="/genmap"
+              className="inline-flex items-center gap-1 rounded-md bg-indigo-700 px-3 text-xs font-medium text-white hover:bg-indigo-600"
+              title="每个回合的方块位置、谁在开、成没成功都自动记进泛化热力图"
+              data-testid="link-genmap"
+            >
+              <MapIcon className="h-3 w-3" /> 泛化热力图
+            </Link>
           </>
         )}
       </div>

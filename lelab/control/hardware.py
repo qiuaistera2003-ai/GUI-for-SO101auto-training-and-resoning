@@ -79,6 +79,15 @@ class Hardware:
             raise HardwareError(f"仿真场景加载失败：{e}") from e
         self.world = world
         set_current_world(world)
+        # 泛化热力图：每个结束的回合（方块起始位置、人 / 策略、成败）追加到 JSONL，热力图页面导入
+        profile_name = self.profile.name
+
+        def _log_episode(rec: dict) -> None:
+            from ..genmap.simlog import append_sim_episode
+
+            append_sim_episode(profile_name, rec)
+
+        world.on_episode_end = _log_episode
         # 先把渲染器建好：建 OpenGL 上下文会卡住整个进程零点几秒，放在控制循环开始前做
         self.render_error = world.warmup(640, 480) or world.warmup(320, 240)
         if self.render_error:
@@ -308,10 +317,17 @@ class Hardware:
         if kind == "scene_reset":
             seed = args.get("seed")
             randomize = args.get("randomize")
-            return self.world.reset_objects(
-                seed=int(seed) if seed is not None else None,
-                randomize=bool(randomize) if randomize is not None else None,
-            )
+            at = None
+            if args.get("x") is not None and args.get("y") is not None:
+                at = (float(args["x"]), float(args["y"]))
+            try:
+                return self.world.reset_objects(
+                    seed=int(seed) if seed is not None else None,
+                    randomize=bool(randomize) if randomize is not None else None,
+                    at=at,
+                )
+            except ValueError as e:
+                raise HardwareError(str(e)) from e
         # place_cube：测试 / 演示用，把方块直接放到某处（例如目标区，用来验证"成功"判定）
         if args.get("where") == "target":
             from ..sim.scenes import TARGET_CENTER
@@ -325,13 +341,20 @@ class Hardware:
             raise HardwareError(str(e)) from e
         return {"cube": [x, y]}
 
-    def sim_frame(self, camera: str, width: int, height: int, quality: int = 75) -> bytes:
+    def note_driver(self, driver: str, dt: float, label: str | None = None) -> None:
+        """控制循环每帧告诉仿真世界：这一帧从臂是人在开还是策略在开（泛化热力图按这个分示教 / 测试）。"""
+        if self.world is not None:
+            self.world.note_driver(driver, dt, label)
+
+    def sim_frame(
+        self, camera: str, width: int, height: int, quality: int = 75, hide_cube: bool = False
+    ) -> bytes:
         if self.world is None:
             raise HardwareError("只有 MuJoCo 仿真档案有仿真画面")
         from ..sim.world import SimRenderError
 
         try:
-            return self.world.render_jpeg(camera, width, height, quality)
+            return self.world.render_jpeg(camera, width, height, quality, hide_cube=hide_cube)
         except SimRenderError as e:
             raise HardwareError(str(e)) from e
 

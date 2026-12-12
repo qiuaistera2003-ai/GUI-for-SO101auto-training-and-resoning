@@ -2,6 +2,7 @@
 > 遥操作采集、推理、接管续训、RTC 选择、主从臂分别操控、实时三维等，目标是"点按钮就能操作 + 可视化"。
 > 当前进度：**M1 平台骨架**（会话管理器、状态机、急停、看门狗、安全守卫、模拟臂、控制台页面 `/console`），说明和真机待测清单见 [PLATFORM_M1.md](PLATFORM_M1.md)。
 > 分支 `m2-dual-arm`：**M2 主从臂分别操控 + 双臂三维**（只动从臂 / 只动主臂 / 反向镜像 / 冻结 / 回安全位、末端点动、双臂实时位姿），见 [PLATFORM_M2.md](PLATFORM_M2.md)。
+> **泛化热力图**（`/genmap`）：示教时物体放在哪、测试时放在哪、成没成功画在一张桌面图上（仿真全自动，真机从数据集第一帧点选 / 按颜色自动找），见 [PLATFORM_GENMAP.md](PLATFORM_GENMAP.md)。
 > 基于 LeLab `1dcaf42` 与 LeRobot v0.7.0；LeLab 原有说明保留在下面，许可证见 [LICENSE](LICENSE)。
 
 <h1 align="center">🦾 LeLab</h1>

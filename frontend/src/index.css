@@ -101,3 +101,30 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* 泛化热力图：SVG 文字加一圈深色描边，压在照片上也看得清 */
+.paint-stroke {
+  paint-order: stroke;
+  stroke: #000;
+  stroke-width: 3px;
+  stroke-opacity: 0.75;
+  stroke-linejoin: round;
+}
+
+/* 泛化热力图页面的按钮：深色底（和平台其它页面一致） */
+button[data-dark] {
+  background: #1f2937;
+  color: #f3f4f6;
+  border-color: #374151;
+}
+button[data-dark]:hover:not(:disabled) {
+  background: #374151;
+  color: #fff;
+}
+button[data-primary]:not([class*="bg-amber"]) {
+  background: #1d4ed8;
+  color: #fff;
+}
+button[data-primary]:hover:not(:disabled):not([class*="bg-amber"]) {
+  background: #2563eb;
+}

@@ -162,6 +162,8 @@ export interface SimStatus {
   torque: boolean;
   cameras: string[];
   cube?: [number, number, number];
+  // 这一回合人 / 策略各开了几秒（泛化热力图按这个分示教 / 测试）
+  drive_s?: { human?: number; policy?: number };
   in_zone?: boolean;
   lifted?: boolean;
   max_lift_mm?: number;

@@ -24,6 +24,7 @@ import queue
 import random
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -106,12 +107,18 @@ class _RenderWorker:
             self.thread.start()
 
     def render(
-        self, camera: str, width: int, height: int, timeout_s: float = 5.0, exact: bool = False
+        self,
+        camera: str,
+        width: int,
+        height: int,
+        timeout_s: float = 5.0,
+        exact: bool = False,
+        hide_cube: bool = False,
     ) -> np.ndarray:
         if self.init_error:
             raise SimRenderError(self.init_error)
         self._ensure()
-        slot: dict[str, Any] = {"ev": threading.Event()}
+        slot: dict[str, Any] = {"ev": threading.Event(), "hide_cube": hide_cube}
         self.q.put((camera, width, height, exact, slot))
         if not slot["ev"].wait(timeout_s):
             raise SimRenderError(f"渲染超时（{timeout_s:.0f} s）")
@@ -137,7 +144,12 @@ class _RenderWorker:
                         renderers[(w, h)] = r
                         size = (w, h)
                     with self.world.lock:
-                        r.update_scene(self.world.data, camera=camera)
+                        hidden = self.world._hide_cube_rgba() if slot.get("hide_cube") else None
+                        try:
+                            r.update_scene(self.world.data, camera=camera)
+                        finally:
+                            if hidden is not None:
+                                self.world.model.geom_rgba[hidden[0]] = hidden[1]
                     img = r.render()
                     slot["img"] = _fit(img, w, h) if size != (w, h) else img.copy()
                 except Exception as e:
@@ -222,6 +234,16 @@ class MujocoWorld:
         self._success = False
         self._max_lift = 0.0
         self.last_reset: dict = {}
+        # 泛化热力图（lelab/genmap）：每回合记下方块起始位置、谁在开（人 / 策略）、成没成功。
+        # 回合结束（下一次重置 / 断开）时交给 on_episode_end（控制进程里写进 JSONL）。
+        self.uid = f"{int(time.time())}-{random.randrange(16**4):04x}"
+        self.on_episode_end: Callable[[dict], None] | None = None
+        self.finished_episodes: list[dict] = []
+        self._ep_start: dict | None = None
+        self._drive: dict[str, float] = {}
+        self._drive_label: str | None = None
+        self._last_driver: str | None = None
+        self._success_by: str | None = None
         self.reset_objects(seed=seed)
 
         self._wall0: float | None = None
@@ -306,15 +328,30 @@ class MujocoWorld:
             self.torque = enabled
 
     # ------------------------------------------------------------ 场景 / 任务
-    def reset_objects(self, *, seed: int | None = None, randomize: bool | None = None) -> dict:
-        """只重置物体（方块），不动机械臂：和现实一样，臂要靠"回安全位"自己走回去，不会瞬移。"""
+    def reset_objects(
+        self,
+        *,
+        seed: int | None = None,
+        randomize: bool | None = None,
+        at: tuple[float, float] | None = None,
+    ) -> dict:
+        """只重置物体（方块），不动机械臂：和现实一样，臂要靠"回安全位"自己走回去，不会瞬移。
+
+        at = (x, y)：方块放在指定位置（米，泛化热力图上"点哪放哪"），不随机。
+        """
         rnd = self.randomize if randomize is None else randomize
         if seed is not None:
             self._rng = random.Random(seed)
         with self.lock:
+            self._finish_episode()
             info: dict[str, Any] = {"episode": self.episode + 1}
+            yaw = 0.0
             if self._cube_qadr is not None:
-                if rnd:
+                if at is not None:
+                    x, y = float(at[0]), float(at[1])
+                    if not (abs(x) <= 0.6 and abs(y) <= 0.6):
+                        raise ValueError(f"方块位置 ({x:.2f}, {y:.2f}) m 超出桌面")
+                elif rnd:
                     x = self._rng.uniform(*CUBE_SPAWN_X)
                     y = self._rng.uniform(*CUBE_SPAWN_Y)
                     yaw = self._rng.uniform(-math.pi / 4, math.pi / 4)
@@ -328,7 +365,59 @@ class MujocoWorld:
             self._max_lift = 0.0
             self.mj.mj_forward(self.model, self.data)
             self.last_reset = info
+            self._ep_start = {
+                "episode": self.episode,
+                "cube": info.get("cube"),
+                "yaw_deg": round(math.degrees(yaw), 1),
+                "t0": time.time(),
+                "sim_t0": float(self.data.time),
+            }
+            self._drive = {}
+            self._drive_label = None
+            self._last_driver = None
+            self._success_by = None
             return info
+
+    # ------------------------------------------------------------ 回合记录（泛化热力图）
+    def note_driver(self, driver: str, dt: float, label: str | None = None) -> None:
+        """控制线程每帧调用：这一帧从臂是谁在开（"human" 遥操作 / 纠正，"policy" 策略）。"""
+        with self.lock:
+            self._drive[driver] = self._drive.get(driver, 0.0) + max(0.0, float(dt))
+            self._last_driver = driver
+            if label and driver == "policy":
+                self._drive_label = label
+
+    def _finish_episode(self) -> dict | None:
+        """当前回合收尾：只有真的有人 / 策略开过（> 0.5 s）才记，光点"新回合"不算。"""
+        st = self._ep_start
+        self._ep_start = None
+        if st is None or st.get("cube") is None:
+            return None
+        if sum(self._drive.values()) < 0.5:
+            return None
+        rec = {
+            "uid": f"{self.uid}-{st['episode']}",
+            "scene": self.scene.name,
+            "episode": st["episode"],
+            "cube": st["cube"],
+            "yaw_deg": st["yaw_deg"],
+            "success": self._success,
+            "success_by": self._success_by,
+            "max_lift_mm": round(self._max_lift * 1000.0, 1),
+            "duration_s": round(float(self.data.time) - st["sim_t0"], 2),
+            "drive_s": {k: round(v, 2) for k, v in self._drive.items()},
+            "policy": self._drive_label,
+            "t0": st["t0"],
+            "t1": time.time(),
+        }
+        self.finished_episodes.append(rec)
+        del self.finished_episodes[:-200]
+        if self.on_episode_end is not None:
+            try:
+                self.on_episode_end(rec)
+            except Exception as e:  # 记不下来不影响仿真
+                logger.warning("回合记录写入失败：%s", e)
+        return rec
 
     def place_cube(self, x: float, y: float, z: float | None = None, yaw: float = 0.0) -> None:
         if self._cube_qadr is None:
@@ -359,6 +448,7 @@ class MujocoWorld:
         if in_zone and resting and not self._success:
             self._success = True
             self.successes += 1
+            self._success_by = self._last_driver
 
     def status(self) -> dict:
         with self.lock:
@@ -371,6 +461,7 @@ class MujocoWorld:
                 "episode_t": round(float(self.data.time) - self._episode_t0, 2),
                 "successes": self.successes,
                 "torque": self.torque,
+                "drive_s": {k: round(v, 1) for k, v in self._drive.items()},
                 "cameras": [*self.cameras],
             }
             p = self.cube_pos()
@@ -389,13 +480,27 @@ class MujocoWorld:
             raise ValueError(f"场景里没有相机 {name!r}（有：{', '.join(self.cameras)}，wrist = wrist_cam）")
         return cam
 
-    def render(self, camera: str = "overview", width: int = 640, height: int = 480) -> np.ndarray:
-        """RGB，HxWx3 uint8。任何线程都能调（实际渲染在渲染线程里）。"""
+    def _hide_cube_rgba(self):
+        """只在"拍这一帧"时把方块画成透明（不动物理）；返回 (geom id, 原颜色) 用来恢复。"""
+        if self._cube_qadr is None:
+            return None
+        gid = self.model.geom("cube").id
+        old = self.model.geom_rgba[gid].copy()
+        self.model.geom_rgba[gid, 3] = 0.0
+        return gid, old
+
+    def render(
+        self, camera: str = "overview", width: int = 640, height: int = 480, hide_cube: bool = False
+    ) -> np.ndarray:
+        """RGB，HxWx3 uint8。任何线程都能调（实际渲染在渲染线程里）。
+
+        hide_cube=True：这一帧不画方块（泛化热力图的底图用，免得底图里留着一个旧位置的方块）。
+        """
         cam = self.resolve_camera(camera)
         g = self.model.vis.global_
         width = max(16, min(int(width), int(g.offwidth)))
         height = max(16, min(int(height), int(g.offheight)))
-        return self._render.render(cam, width, height)
+        return self._render.render(cam, width, height, hide_cube=hide_cube)
 
     def warmup(self, width: int = 640, height: int = 480) -> str | None:
         """连接时（控制循环开始前）先建好这个尺寸的渲染器。返回错误信息（渲染不了时），None = 正常。"""
@@ -407,9 +512,14 @@ class MujocoWorld:
             return str(e)
 
     def render_jpeg(
-        self, camera: str = "overview", width: int = 640, height: int = 480, quality: int = 80
+        self,
+        camera: str = "overview",
+        width: int = 640,
+        height: int = 480,
+        quality: int = 80,
+        hide_cube: bool = False,
     ) -> bytes:
-        img = self.render(camera, width, height)
+        img = self.render(camera, width, height, hide_cube=hide_cube)
         try:
             import cv2
 
@@ -427,6 +537,8 @@ class MujocoWorld:
             return b.getvalue()
 
     def close(self) -> None:
+        with self.lock:
+            self._finish_episode()
         self._render.close()
         if current_world() is self:
             set_current_world(None)

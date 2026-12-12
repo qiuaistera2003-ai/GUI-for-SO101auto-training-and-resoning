@@ -1,7 +1,7 @@
 """MuJoCo 仿真接口：/platform/sim/*（只对 backend = "mujoco" 的档案有意义）。
 
 - GET  /platform/sim/info         装没装 mujoco、版本、有哪些场景
-- POST /platform/sim/reset        重置场景（只重置方块，臂不瞬移），开始新一回合
+- POST /platform/sim/reset        重置场景（只重置方块，臂不瞬移），开始新一回合；给 x、y 就放在那里
 - POST /platform/sim/place_cube   把方块放到某处（{"where":"target"} = 放进目标区，用来验证成功判定）
 - GET  /platform/sim/frame.jpg    一帧仿真画面（camera = overview / front / top / wrist）
 - GET  /platform/sim/stream.mjpg  连续画面（MJPEG，<img src> 直接能用，经 Tailscale 远程也能看）
@@ -46,6 +46,9 @@ def sim_info() -> dict:
 class ResetBody(BaseModel):
     seed: int | None = None
     randomize: bool | None = None
+    # 给了 x、y（米）：方块放在这里开始新回合（泛化热力图上"点哪放哪"）
+    x: float | None = None
+    y: float | None = None
 
 
 @router.post("/platform/sim/reset")
@@ -57,6 +60,8 @@ def sim_reset(body: ResetBody | None = None) -> dict:
         args["seed"] = body.seed
     if body.randomize is not None:
         args["randomize"] = body.randomize
+    if body.x is not None and body.y is not None:
+        args.update(x=body.x, y=body.y)
     try:
         return session_manager.request("sim", args)
     except SessionError as e:

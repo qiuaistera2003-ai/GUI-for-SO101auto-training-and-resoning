@@ -236,6 +236,16 @@ class HilMode(ControlMode):
         )
         self._publish(ctx)
 
+    def drive_info(self) -> tuple[str, str | None] | None:
+        """自主段算策略在开，纠正段算人在开（泛化热力图里"有人接管"的测试回合）。"""
+        if self.finished:
+            return None
+        if self.phase == AUTONOMOUS:
+            return ("policy", self.policy.model_label())
+        if self.phase == CORRECTING:
+            return ("human", None)
+        return None
+
     def step(self, ctx: ControlContext) -> dict[str, float] | None:
         self._drain_saved()
         self._trace(ctx)

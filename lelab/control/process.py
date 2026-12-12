@@ -445,6 +445,8 @@ class Controller:
                 self.last_sent = self.hw.send_follower(res.action)
             except Exception as e:
                 self._event("error", f"下发失败：{e}")
+            else:
+                self._note_driver()
         else:
             self.last_guard = {"limit": [], "step": [], "rejected": None}
         lt = self.mode.leader_target(self.ctx)
@@ -465,6 +467,17 @@ class Controller:
                 self._event("error", f"主臂下发失败：{e}")
         else:
             self.leader_guard_flags = {"limit": [], "step": [], "rejected": None}
+
+    def _note_driver(self) -> None:
+        """仿真里记下这一帧是人还是策略在开从臂（泛化热力图用；只有 mujoco 后端有仿真世界）。"""
+        if getattr(self.hw, "world", None) is None:
+            return
+        try:
+            info = self.mode.drive_info()
+            if info is not None:
+                self.hw.note_driver(info[0], self.ctx.dt, info[1])
+        except Exception as e:  # pragma: no cover - 记录失败不影响控制
+            logger.debug("记录驾驶者失败：%s", e)
 
     def _telemetry(self, now: float) -> None:
         hz = self.profile.telemetry_hz
@@ -570,6 +583,7 @@ def sim_frame_result(hw: Hardware, args: dict) -> dict:
         int(args.get("width", 640)),
         int(args.get("height", 480)),
         int(args.get("quality", 75)),
+        hide_cube=bool(args.get("hide_cube", False)),
     )
     return {"jpeg_b64": base64.b64encode(jpg).decode("ascii")}
 
