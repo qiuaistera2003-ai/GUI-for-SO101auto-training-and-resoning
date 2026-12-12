@@ -138,6 +138,8 @@ class Controller:
             self.do_resume()
         elif cmd == "set_mode":
             self.do_set_mode(args.get("mode", ""), args.get("args") or {})
+        elif cmd == "mode_cmd":
+            return self.do_mode_cmd(args)
         elif cmd == "sim":
             self.hw.sim_command(args.get("kind", ""), args)
             self._event("warn", f"模拟故障注入：{args.get('kind')}")
@@ -239,6 +241,23 @@ class Controller:
             return
         self._activate(cls, args)
         self._event("info", f"模式：{cls.label or name}")
+
+    def do_mode_cmd(self, args: dict):
+        """模式运行中的按钮 / 滑块。只在 ACTIVE 时接受，并核对是发给当前模式的。
+        （与 M2 分支的同名方法一致，两边合并时不冲突。）"""
+        expect = args.get("mode")
+        if self.state.phase == Phase.ESTOP:
+            raise TransitionError("急停中，先解除急停")
+        if self.state.phase == Phase.PAUSED:
+            raise TransitionError("暂停中，先点继续")
+        if expect and expect != self.state.mode:
+            raise TransitionError(f"当前模式是「{self.mode.label or self.state.mode}」，不是 {expect}")
+        if self.mode.requires_operator and not self._operator_ok():
+            raise TransitionError("没有检测到控制台页面的心跳")
+        self._refresh_ctx(self.clock(), 0.0)
+        result = self.mode.command(str(args.get("name", "")), args.get("args") or {}, self.ctx)
+        self._flush_ctx_events()
+        return {"state": self.state.snapshot(), "result": result}
 
     def _activate(self, cls: type[ControlMode], args: dict) -> None:
         with contextlib.suppress(Exception):
@@ -408,6 +427,14 @@ class Controller:
             return
         self._refresh_ctx(now, self.profile and 1.0 / self.profile.fps)
         self._command()
+        if self.state.phase != Phase.ACTIVE:
+            # 暂停 / 急停时模式不出动作，但可以更新自己的遥测（M3：加载进度、失败原因）
+            bg = getattr(self.mode, "background", None)
+            if bg is not None:
+                try:
+                    bg(self.ctx)
+                except Exception as e:  # pragma: no cover - 防御
+                    logger.warning("模式后台更新出错：%s", e)
         self._flush_ctx_events()
         self._telemetry(now)
         self.tick_n += 1

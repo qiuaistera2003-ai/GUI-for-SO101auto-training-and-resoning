@@ -15,3 +15,6 @@
 - M3 推理中心：注册 "policy" 类模式，在 step() 里出动作，往 ctx.telemetry_extra 填延迟、队列深度。
 - M4 接管续训：把 DAgger 的暂停 / 纠正映射到 state.py 的 PAUSED 与 "correction" 模式。
 """
+
+# M3 推理中心：登记 "policy" 模式和它的等价命令（只做注册，torch / lerobot 在进入推理时才加载）
+from ..inference import mode as _m3_policy_mode  # noqa: E402,F401

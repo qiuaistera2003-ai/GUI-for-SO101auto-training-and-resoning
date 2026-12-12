@@ -2,7 +2,7 @@ import React from "react";
 import HfAuthChip from "./HfAuthChip";
 import TourLauncher from "@/components/onboarding/TourLauncher";
 import { Link } from "react-router-dom";
-import { Gauge } from "lucide-react";
+import { Cpu, Gauge } from "lucide-react";
 
 const LandingTopBar: React.FC = () => {
   return (
@@ -25,6 +25,13 @@ const LandingTopBar: React.FC = () => {
             data-testid="console-link"
           >
             <Gauge className="h-4 w-4" /> 控制台
+          </Link>
+          <Link
+            to="/inference-center"
+            className="flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1 text-sm font-medium text-white hover:bg-emerald-600"
+            data-testid="inference-center-link"
+          >
+            <Cpu className="h-4 w-4" /> 推理中心
           </Link>
           <TourLauncher variant="inline" />
           <HfAuthChip />
