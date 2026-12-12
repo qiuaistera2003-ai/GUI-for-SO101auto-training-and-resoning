@@ -16,6 +16,7 @@ import {
   Hand,
   Home,
   Lock,
+  LogOut,
   Move3d,
   Save,
   Snowflake,
@@ -186,40 +187,63 @@ const ArmControlPanel: React.FC<{
 
   const poseNames = useMemo(() => Object.keys(poses), [poses]);
 
+  // 正处在某个 M2 模式（运行中或暂停中）：再点一次那个按钮、或点"退出"按钮，回到"保持"
+  const inM2Mode = running && phase !== "estop" && modeInfo?.module === "M2";
+  const exitToHold = () =>
+    run("退出，回到保持", () =>
+      platformApi.setMode(baseUrl, fetchWithHeaders, "hold", {}),
+    );
+
   return (
     <div className="space-y-3" data-testid="arm-control-panel">
       {/* 模式按钮 */}
       <div className="grid grid-cols-3 gap-2">
         {m2Modes.map((m) => {
           const current = mode === m.name && phase === "active";
+          const selected = inM2Mode && mode === m.name;
           const isHome = m.name === "go_home";
           return (
             <Button
               key={m.name}
-              title={m.description}
-              disabled={!canEnter(m) || (isHome && !poseSel)}
+              title={
+                selected
+                  ? `正在「${m.label}」：再点一次退出，回到保持`
+                  : m.description
+              }
+              disabled={
+                selected ? !!busy : !canEnter(m) || (isHome && !poseSel)
+              }
               onClick={() =>
-                isHome
-                  ? run("回安全位", () =>
-                      m2Api.goHome(
-                        baseUrl,
-                        fetchWithHeaders,
-                        poseSel,
-                        speed / 100,
-                      ),
-                    )
-                  : setMode(m.name, { speed: speed / 100 })
+                selected
+                  ? exitToHold()
+                  : isHome
+                    ? run("回安全位", () =>
+                        m2Api.goHome(
+                          baseUrl,
+                          fetchWithHeaders,
+                          poseSel,
+                          speed / 100,
+                        ),
+                      )
+                    : setMode(m.name, { speed: speed / 100 })
               }
               className={cn(
                 "h-12 text-sm flex-col gap-0.5 px-1",
                 current
-                  ? "bg-green-600 hover:bg-green-600 ring-2 ring-green-300"
-                  : "bg-gray-700 hover:bg-gray-600",
+                  ? "bg-green-600 hover:bg-green-700 ring-2 ring-green-300"
+                  : selected
+                    ? "bg-yellow-700 hover:bg-yellow-800 ring-2 ring-yellow-300"
+                    : "bg-gray-700 hover:bg-gray-600",
               )}
               data-testid={`btn-mode-${m.name}`}
             >
               {MODE_ICON[m.name]}
               <span>{m.label}</span>
+              {selected && (
+                <span className="text-[10px] leading-none opacity-80">
+                  再点退出
+                </span>
+              )}
             </Button>
           );
         })}
@@ -245,6 +269,29 @@ const ArmControlPanel: React.FC<{
           </Button>
         )}
       </div>
+
+      {inM2Mode && (
+        <Button
+          variant="outline"
+          className="w-full h-10 border-yellow-500 text-yellow-200 bg-transparent hover:bg-yellow-900/40"
+          disabled={!!busy}
+          onClick={exitToHold}
+          title="停在当前位置，回到「保持」模式（与 ② 的「保持」按钮相同）"
+          data-testid="btn-m2-exit"
+        >
+          <LogOut className="h-4 w-4 mr-2" />
+          退出「{modeInfo?.label ?? mode}」，回到保持
+        </Button>
+      )}
+      {running &&
+        hasLeader &&
+        leaderTorque &&
+        mode === "hold" &&
+        phase !== "estop" && (
+          <p className="text-xs text-gray-400">
+            主臂现在上着力矩（锁在原位）。要用手拉主臂，点上面的「主臂已上力矩」卸力。
+          </p>
+        )}
 
       {!hasLeader && (
         <p className="text-xs text-gray-500">
