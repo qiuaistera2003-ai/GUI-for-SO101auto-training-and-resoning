@@ -41,6 +41,10 @@ from . import camera_reference, datasets as dataset_browser, record as _record
 
 # Import our custom calibration functionality
 from .calibrate import CalibrationRequest, calibration_manager
+
+# SO101 一键操作平台（M1 骨架）：会话管理器、急停、看门狗、模拟臂
+from .control.api import platform_ws, router as platform_router
+from .control.manager import session_manager as platform_session
 from .episode_media import DatasetNotFoundError, EpisodeNotFoundError
 from .jobs import (
     JobAlreadyRunningError,
@@ -234,27 +238,37 @@ class ConnectionManager:
 
         self._latest_joint_frame = None
         self.is_running = True
-        self.broadcast_thread = threading.Thread(target=self._broadcast_worker, daemon=True)
+        # 每个工作线程有自己的停止信号。原来共用 is_running：最后一个页面断开时置 False、
+        # 下一个页面马上连上又置回 True，旧线程如果还卡在发送里就看不到 False，
+        # 结果两个线程同时往同一个 WebSocket 写，前端偶发收到拼坏的 JSON（页面跳转时）。
+        self._worker_stop = threading.Event()
+        self.broadcast_thread = threading.Thread(
+            target=self._broadcast_worker, args=(self._worker_stop,), daemon=True
+        )
         self.broadcast_thread.start()
         logger.info("📡 Broadcast thread started")
 
     def stop_broadcast_thread(self):
         """Stop the background thread"""
         self.is_running = False
+        stop = getattr(self, "_worker_stop", None)
+        if stop is not None:
+            stop.set()
         if self.broadcast_thread:
             self.broadcast_thread.join(timeout=1.0)
             logger.info("📡 Broadcast thread stopped")
 
-    def _broadcast_worker(self):
+    def _broadcast_worker(self, stop_event: threading.Event | None = None):
         """Background worker thread for broadcasting WebSocket data"""
         import asyncio
 
+        stop_event = stop_event or threading.Event()
         # Create a new event loop for this thread
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
 
         try:
-            while self.is_running:
+            while self.is_running and not stop_event.is_set():
                 try:
                     # Send the freshest joint frame first (latest-wins slot).
                     # A frame published between the read and the reset below is
@@ -342,6 +356,17 @@ class ConnectionManager:
 manager = ConnectionManager()
 job_registry.set_on_change(manager.notify_jobs_changed)
 job_registry.set_on_progress(manager.notify_job_progress)
+
+# 平台路由 /platform/*；从臂关节角同时推给 LeLab 原来的三维视图（/ws/joint-data）
+# 直接把路由挂到 app 上（不用 include_router：新版 FastAPI 的 include_router 会生成一个没有 .path 的
+# 惰性条目，LeLab 自己的路由检查测试会因此失败）
+app.router.routes.extend(platform_router.routes)
+platform_session.legacy_joint_sink = manager.broadcast_joint_data_sync
+
+
+@app.websocket("/ws/platform")
+async def platform_websocket(websocket: WebSocket):
+    await platform_ws(websocket)
 
 
 @app.get("/get-configs")
@@ -1478,6 +1503,7 @@ async def shutdown_event():
     logger.info("🔄 FastAPI shutting down, cleaning up...")
 
     _record.stop_recording_and_wait()
+    platform_session.shutdown()
 
     if manager:
         manager.stop_broadcast_thread()

@@ -438,3 +438,27 @@ def test_dev_launcher_reports_frontend_exit_before_ready(
 
     assert "Frontend exited early with code 7" in caplog.text
     assert "Check the Vite output above" in caplog.text
+
+
+def test_host_flag_reaches_uvicorn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """臂接 Windows、Mac 经 Tailscale 打开控制台：lelab --host <Tailscale IP>。"""
+    import lelab.scripts.lelab as launcher
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html></html>")
+    captured: dict[str, object] = {}
+
+    def fake_config(_app, **kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    monkeypatch.setattr(launcher, "FRONTEND_DIST", dist)
+    monkeypatch.setattr(launcher, "_ensure_port_available", lambda _name, _port: None)
+    monkeypatch.setattr(launcher.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(launcher.uvicorn, "Config", fake_config)
+    monkeypatch.setattr(launcher.uvicorn, "Server", lambda _config: MagicMock())
+    monkeypatch.setattr(launcher.signal, "signal", lambda *_a, **_k: None)
+
+    launcher.main(["--no-open", "--host", "100.64.0.7"])
+    assert captured["host"] == "100.64.0.7"

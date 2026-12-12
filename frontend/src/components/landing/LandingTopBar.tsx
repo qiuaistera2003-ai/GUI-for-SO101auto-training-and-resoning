@@ -1,6 +1,8 @@
 import React from "react";
 import HfAuthChip from "./HfAuthChip";
 import TourLauncher from "@/components/onboarding/TourLauncher";
+import { Link } from "react-router-dom";
+import { Gauge } from "lucide-react";
 
 const LandingTopBar: React.FC = () => {
   return (
@@ -17,6 +19,13 @@ const LandingTopBar: React.FC = () => {
           </span>
         </div>
         <div className="flex items-center gap-2">
+          <Link
+            to="/console"
+            className="flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1 text-sm font-medium text-white hover:bg-blue-500"
+            data-testid="console-link"
+          >
+            <Gauge className="h-4 w-4" /> 控制台
+          </Link>
           <TourLauncher variant="inline" />
           <HfAuthChip />
         </div>

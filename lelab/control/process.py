@@ -1,0 +1,499 @@
+"""控制进程：每个会话一个，独占硬件，崩溃不拖垮网页。
+
+启动：python -m lelab.control.process --host 127.0.0.1 --port <p> --token <t>
+（由 manager.py 拉起，连回服务器开的本地端口。）
+
+控制循环每帧做的事（顺序就是优先级）：
+1. 处理服务器发来的命令和心跳；
+2. 看门狗：服务器心跳超时 → 暂停；浏览器心跳断（operator_ok=False）且当前模式要求有人 → 暂停；
+   服务器彻底失联超过 orphan_timeout_s → 断开硬件并退出；
+3. 读从臂（失败或太慢计数，到阈值暂停 / 故障）、读主臂；
+4. 只有 ACTIVE 才让模式出目标 → SafetyGuard → 下发；PAUSED / ESTOP 时保持；
+5. 按 telemetry_hz 发遥测。
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import logging
+import math
+import os
+import queue
+import signal
+import socket
+import sys
+import threading
+import time
+from collections import deque
+
+from .hardware import Hardware, HardwareError
+from .modes import ControlContext, ControlMode, HoldMode, get_mode
+from .profiles import Profile
+from .protocol import PROTOCOL_VERSION, Channel
+from .safety import MOTORS, SafetyConfig, SafetyGuard
+from .state import ControlState, PauseReason, Phase, TransitionError
+
+try:  # M0 约定：控制循环一律用 LeRobot 的 precise_sleep（macOS 上纯 time.sleep 会多睡 2–3 ms）
+    from lerobot.utils.robot_utils import precise_sleep
+except Exception:  # pragma: no cover - 没装 lerobot 时退回
+
+    def precise_sleep(seconds: float) -> None:
+        end = time.perf_counter() + seconds
+        if seconds > 0.006:
+            time.sleep(seconds - 0.005)
+        while time.perf_counter() < end:
+            pass
+
+
+logger = logging.getLogger("lelab.control.process")
+
+
+def _strip(d: dict[str, float] | None) -> dict[str, float] | None:
+    if d is None:
+        return None
+    return {k.removesuffix(".pos"): round(float(v), 3) for k, v in d.items()}
+
+
+class Controller:
+    def __init__(self, profile: Profile, send, *, clock=time.monotonic):
+        self.profile = profile
+        self.send = send
+        self.clock = clock
+        self.state = ControlState()
+        self.guard = SafetyGuard(SafetyConfig.from_dict(profile.safety.model_dump()))
+        self.hw = Hardware(profile)
+        self.mode: ControlMode = HoldMode()
+        self.pending_mode_args: dict | None = None
+
+        now = clock()
+        self.last_server_hb = now
+        self.channel_open = True
+        self.operator_ok = False
+        self.running = True
+        self.exit_code = 0
+
+        self.last_sent: dict[str, float] | None = None
+        self.follower_q: dict[str, float] = {}
+        self.leader_q: dict[str, float] | None = None
+        self.leader_torque_on = False
+        self.follower_torque_on = True
+        self.read_fail = 0
+        self.leader_fail = 0
+        self.last_read_ms = 0.0
+        self.last_guard: dict = {"limit": [], "step": [], "rejected": None}
+        self.tick_n = 0
+        self.periods: deque[float] = deque(maxlen=90)
+        self.overruns = 0
+        self.ctx = ControlContext(profile=profile, hardware=self.hw)
+        self._last_telemetry = 0.0
+
+    # ------------------------------------------------------------ 生命周期
+    def connect(self) -> None:
+        self.hw.connect()
+        self.follower_q = self.hw.read_follower()
+        self.leader_q = self.hw.read_leader()
+        self.last_sent = dict(self.follower_q)
+        self._event("info", f"已连接（{'模拟臂' if self.profile.backend == 'sim' else '真机'}），进入保持")
+
+    def shutdown(self) -> None:
+        with contextlib.suppress(Exception):
+            self.mode.on_exit(self.ctx)
+        try:
+            # 正常断开按档案的 disconnect_torque_off；故障 / 失联退出一律不卸力（卸力臂会掉）
+            self.hw.disconnect(keep_torque=self.exit_code != 0)
+        except Exception as e:  # pragma: no cover
+            logger.warning("断开硬件出错：%s", e)
+
+    # ------------------------------------------------------------ 消息
+    def _event(self, level: str, msg: str) -> None:
+        self.send({"type": "event", "level": level, "msg": msg, "t": time.time()})
+
+    def handle_message(self, msg: dict) -> None:
+        t = msg.get("type")
+        if t == "heartbeat":
+            self.last_server_hb = self.clock()
+            self.operator_ok = bool(msg.get("operator_ok"))
+        elif t == "cmd":
+            cid = msg.get("id")
+            try:
+                result = self.dispatch(msg.get("cmd", ""), msg.get("args") or {})
+                self.send({"type": "ack", "id": cid, "ok": True, "error": None, "result": result})
+            except (TransitionError, HardwareError, KeyError, ValueError) as e:
+                self.send({"type": "ack", "id": cid, "ok": False, "error": str(e).strip("'\"")})
+            except Exception as e:  # pragma: no cover - 防御
+                logger.exception("命令出错")
+                self.send({"type": "ack", "id": cid, "ok": False, "error": f"{type(e).__name__}: {e}"})
+        elif t == "channel_closed":
+            self.channel_open = False
+
+    def dispatch(self, cmd: str, args: dict):
+        if cmd == "estop":
+            self.do_estop(args.get("reason", "user"))
+        elif cmd == "reset_estop":
+            self.do_reset_estop()
+        elif cmd == "pause":
+            self.do_pause(PauseReason.USER)
+        elif cmd == "resume":
+            self.do_resume()
+        elif cmd == "set_mode":
+            self.do_set_mode(args.get("mode", ""), args.get("args") or {})
+        elif cmd == "sim":
+            self.hw.sim_command(args.get("kind", ""), args)
+            self._event("warn", f"模拟故障注入：{args.get('kind')}")
+        elif cmd == "shutdown":
+            self.running = False
+        elif cmd == "ping":
+            return {"t": time.time()}
+        else:
+            raise ValueError(f"未知命令 {cmd!r}")
+        return self.state.snapshot()
+
+    # ------------------------------------------------------------ 状态转移的副作用
+    def _server_ok(self) -> bool:
+        timeout = self.profile.safety.server_timeout_ms / 1000.0
+        return self.channel_open and (self.clock() - self.last_server_hb) < timeout
+
+    def _operator_ok(self) -> bool:
+        return self.operator_ok or not self.profile.safety.require_operator
+
+    def _hold_here(self) -> None:
+        """冻结在当前实测位置（不是上一帧目标：目标可能还在前面，停在实测处最快停下）。"""
+        if self.follower_q and self.follower_torque_on:
+            try:
+                self.last_sent = self.hw.send_follower(dict(self.follower_q))
+            except Exception as e:
+                self._event("error", f"保持指令下发失败：{e}")
+        if self.leader_torque_on and self.leader_q:
+            with contextlib.suppress(Exception):
+                self.hw.send_leader(dict(self.leader_q))
+
+    def do_estop(self, reason: str) -> None:
+        if not self.state.estop(reason):
+            return
+        with contextlib.suppress(Exception):
+            self.mode.on_exit(self.ctx)
+        self.mode = HoldMode()
+        if self.profile.safety.estop_action == "torque_off":
+            try:
+                self.hw.set_follower_torque(False)
+                self.follower_torque_on = False
+                self._event("error", f"急停（{reason}）：从臂已卸力")
+            except Exception as e:
+                self._event("error", f"急停卸力失败，改为保持：{e}")
+                self._hold_here()
+        else:
+            self._hold_here()
+            self._event("error", f"急停（{reason}）：已停止下发并原地保持")
+
+    def do_reset_estop(self) -> None:
+        self.state.reset_estop()
+        if not self.follower_torque_on:
+            self.hw.set_follower_torque(True)
+            self.follower_torque_on = True
+            self.follower_q = self.hw.read_follower()
+        self.last_sent = dict(self.follower_q)
+        self._event("info", "已解除急停，进入保持")
+
+    def do_pause(self, reason: PauseReason) -> None:
+        if self.state.pause(reason):
+            with contextlib.suppress(Exception):
+                self.mode.on_pause(self.ctx)
+            self._hold_here()
+            label = {
+                PauseReason.USER: "已暂停",
+                PauseReason.OPERATOR_LOST: "浏览器心跳断开，已自动暂停并保持",
+                PauseReason.SERVER_LOST: "服务器心跳断开，已自动暂停并保持",
+                PauseReason.OBS_FAILED: "从臂读数失败 / 过期，已自动暂停并保持",
+                PauseReason.MODE_REQUEST: "模式请求暂停",
+            }[reason]
+            self._event("warn" if reason != PauseReason.USER else "info", label)
+
+    def do_resume(self) -> None:
+        target_mode = self.state.resume_to or self.state.mode
+        cls = get_mode(target_mode)
+        if cls.needs_leader and self.hw.leader is None:
+            raise TransitionError("这个模式需要主臂，但档案里没有主臂")
+        if self.read_fail:
+            raise TransitionError("从臂读数还没恢复，不能继续")
+        self.state.resume(operator_ok=self._operator_ok(), server_ok=self._server_ok())
+        self.last_sent = dict(self.follower_q)
+        if self.pending_mode_args is not None or type(self.mode) is not cls:
+            self._activate(cls, self.pending_mode_args or {})
+        else:
+            with contextlib.suppress(Exception):
+                self.mode.on_resume(self.ctx)
+        self.pending_mode_args = None
+        self._event("info", f"继续：{cls.label or cls.name}")
+
+    def do_set_mode(self, name: str, args: dict) -> None:
+        cls = get_mode(name)
+        if cls.needs_leader and self.hw.leader is None:
+            raise TransitionError("这个模式需要主臂，但档案里没有主臂")
+        if self.state.phase == Phase.ACTIVE and cls.requires_operator and not self._operator_ok():
+            raise TransitionError("没有检测到控制台页面的心跳，不能进入会动的模式")
+        self.state.set_mode(name)  # ESTOP 时这里会抛错
+        if self.state.phase == Phase.PAUSED:
+            self.pending_mode_args = args
+            self._event("info", f"暂停中：继续后将进入「{cls.label or name}」")
+            return
+        self._activate(cls, args)
+        self._event("info", f"模式：{cls.label or name}")
+
+    def _activate(self, cls: type[ControlMode], args: dict) -> None:
+        with contextlib.suppress(Exception):
+            self.mode.on_exit(self.ctx)
+        self.mode = cls(args)
+        if cls.leader_torque is not None and self.hw.leader is not None:
+            try:
+                self.hw.set_leader_torque(cls.leader_torque)
+                self.leader_torque_on = cls.leader_torque
+            except Exception as e:
+                self._event("error", f"主臂力矩切换失败：{e}")
+        self._refresh_ctx(self.clock(), 0.0)
+        self.mode.on_enter(self.ctx)
+        self._flush_ctx_events()
+
+    # ------------------------------------------------------------ 每帧
+    def _refresh_ctx(self, now: float, dt: float) -> None:
+        c = self.ctx
+        c.follower_q = self.follower_q
+        c.leader_q = self.leader_q
+        c.last_sent = self.last_sent
+        c.now = now
+        c.dt = dt
+        c.tick = self.tick_n
+
+    def _flush_ctx_events(self) -> None:
+        for level, msg in self.ctx.events:
+            self._event(level, msg)
+        self.ctx.events.clear()
+
+    def _watchdogs(self, now: float) -> None:
+        s = self.profile.safety
+        if not self._server_ok():
+            self.do_pause(PauseReason.SERVER_LOST)
+            if not self.channel_open and now - self.last_server_hb > s.orphan_timeout_s:
+                self._event("error", "服务器失联超时，断开硬件并退出")
+                self.running = False
+                self.exit_code = 4
+            return
+        if self.state.phase == Phase.ACTIVE and self.mode.requires_operator and not self._operator_ok():
+            self.do_pause(PauseReason.OPERATOR_LOST)
+
+    def _read(self) -> None:
+        s = self.profile.safety
+        t0 = time.perf_counter()
+        try:
+            q = self.hw.read_follower()
+            self.last_read_ms = (time.perf_counter() - t0) * 1000.0
+            if self.last_read_ms > s.obs_stale_ms:
+                raise TimeoutError(f"读数耗时 {self.last_read_ms:.0f} ms，超过 {s.obs_stale_ms} ms")
+            if not all(math.isfinite(v) for v in q.values()):
+                raise ValueError("读数含 NaN")
+            self.follower_q = q
+            if self.read_fail:
+                self._event("info", f"从臂读数恢复（之前连续失败 {self.read_fail} 帧）")
+            self.read_fail = 0
+        except Exception as e:
+            self.last_read_ms = (time.perf_counter() - t0) * 1000.0
+            self.read_fail += 1
+            if self.read_fail == s.read_fail_pause:
+                self._event("warn", f"从臂读数连续失败 {self.read_fail} 帧：{e}")
+                self.do_pause(PauseReason.OBS_FAILED)
+            if self.read_fail >= s.read_fail_fault:
+                self.send({"type": "fault", "error": f"从臂读数连续失败 {self.read_fail} 帧：{e}"})
+                self.running = False
+                self.exit_code = 3
+
+        if self.hw.leader is not None:
+            try:
+                self.leader_q = self.hw.read_leader()
+                self.leader_fail = 0
+            except Exception as e:
+                self.leader_fail += 1
+                self.leader_q = None
+                if self.leader_fail == s.read_fail_pause:
+                    self._event("warn", f"主臂读数连续失败：{e}")
+                    if self.mode.needs_leader:
+                        self.do_pause(PauseReason.OBS_FAILED)
+
+    def _command(self) -> None:
+        if self.state.phase != Phase.ACTIVE:
+            return
+        target = self.mode.step(self.ctx)
+        if self.ctx.pause_request:
+            reason = self.ctx.pause_request
+            self.ctx.pause_request = None
+            self._event("warn", f"模式请求暂停：{reason}")
+            self.do_pause(PauseReason.MODE_REQUEST)
+            return
+        if target is not None:
+            ref = self.last_sent or self.follower_q
+            res = self.guard.filter(target, ref)
+            self.last_guard = res.flags
+            if res.action is None:
+                self._event("error", f"守卫拒绝了这一帧：{res.rejected}")
+                self.do_pause(PauseReason.MODE_REQUEST)
+                return
+            try:
+                self.last_sent = self.hw.send_follower(res.action)
+            except Exception as e:
+                self._event("error", f"下发失败：{e}")
+        else:
+            self.last_guard = {"limit": [], "step": [], "rejected": None}
+        lt = self.mode.leader_target(self.ctx)
+        if lt is not None and self.leader_torque_on:
+            try:
+                self.hw.send_leader(lt)
+            except Exception as e:
+                self._event("error", f"主臂下发失败：{e}")
+
+    def _telemetry(self, now: float) -> None:
+        hz = self.profile.telemetry_hz
+        if now - self._last_telemetry < 1.0 / hz:
+            return
+        self._last_telemetry = now
+        periods = sorted(self.periods)
+        mean = sum(periods) / len(periods) if periods else 0.0
+        p95 = periods[int(0.95 * (len(periods) - 1))] if periods else 0.0
+        tracking = None
+        if self.last_sent and self.follower_q:
+            tracking = {
+                m: round(self.last_sent[f"{m}.pos"] - self.follower_q.get(f"{m}.pos", 0.0), 2) for m in MOTORS
+            }
+        self.send(
+            {
+                "type": "telemetry",
+                "v": PROTOCOL_VERSION,
+                "t": time.time(),
+                "tick": self.tick_n,
+                "state": self.state.snapshot(),
+                "follower": _strip(self.follower_q),
+                "leader": _strip(self.leader_q),
+                "target": _strip(self.last_sent),
+                "tracking_error": tracking,
+                "guard": self.last_guard,
+                "loop": {
+                    "fps_target": self.profile.fps,
+                    "hz": round(1.0 / mean, 1) if mean > 0 else 0.0,
+                    "period_p95_ms": round(p95 * 1000.0, 2),
+                    "read_ms": round(self.last_read_ms, 2),
+                    "overruns": self.overruns,
+                    "read_fail": self.read_fail,
+                },
+                "watchdog": {
+                    "operator_ok": self._operator_ok(),
+                    "operator_required": self.profile.safety.require_operator,
+                    "server_ok": self._server_ok(),
+                    "server_hb_age_ms": round((self.clock() - self.last_server_hb) * 1000.0, 1),
+                },
+                "hw": self.hw.extra_status(),
+                "extra": self.ctx.telemetry_extra,
+            }
+        )
+
+    def step(self, inbox: queue.Queue) -> None:
+        now = self.clock()
+        while True:
+            try:
+                self.handle_message(inbox.get_nowait())
+            except queue.Empty:
+                break
+        self._watchdogs(now)
+        if not self.running:
+            return
+        self._read()
+        if not self.running:
+            return
+        self._refresh_ctx(now, self.profile and 1.0 / self.profile.fps)
+        self._command()
+        self._flush_ctx_events()
+        self._telemetry(now)
+        self.tick_n += 1
+
+    def run(self, inbox: queue.Queue) -> None:
+        period = 1.0 / self.profile.fps
+        next_t = time.perf_counter()
+        last = next_t
+        while self.running:
+            self.step(inbox)
+            next_t += period
+            now = time.perf_counter()
+            self.periods.append(now - last if self.tick_n > 1 else period)
+            last = now
+            delay = next_t - now
+            if delay > 0:
+                precise_sleep(delay)
+            else:
+                self.overruns += 1
+                if delay < -0.5:  # 卡了很久（比如系统休眠），重新对齐节拍，别补帧
+                    next_t = time.perf_counter()
+
+
+def _reader(ch: Channel, inbox: queue.Queue) -> None:
+    for msg in ch:
+        inbox.put(msg)
+    inbox.put({"type": "channel_closed"})
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="SO101 平台控制进程（由服务器拉起，不要手动运行）")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--token", required=True)
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="[control] %(levelname)s %(message)s")
+
+    sock = socket.create_connection((a.host, a.port), timeout=10)
+    sock.settimeout(None)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    ch = Channel(sock)
+    ch.send({"type": "hello", "token": a.token, "pid": os.getpid(), "v": PROTOCOL_VERSION})
+
+    inbox: queue.Queue = queue.Queue()
+    threading.Thread(target=_reader, args=(ch, inbox), daemon=True, name="control-reader").start()
+
+    try:
+        init = inbox.get(timeout=15)
+    except queue.Empty:
+        return 2
+    if init.get("type") != "init" or init.get("token") != a.token:
+        ch.send({"type": "fatal", "error": "握手失败"})
+        return 2
+
+    try:
+        profile = Profile.model_validate(init["profile"])
+        ctl = Controller(profile, ch.send)
+        ctl.connect()
+    except Exception as e:
+        ch.send({"type": "fatal", "error": str(e)})
+        logger.error("连接失败：%s", e)
+        with contextlib.suppress(Exception):
+            ctl.hw.disconnect()  # type: ignore[possibly-undefined]
+        return 2
+
+    def _term(_signo, _frame):
+        ctl.running = False
+
+    with contextlib.suppress(ValueError, AttributeError):
+        signal.signal(signal.SIGTERM, _term)
+
+    ch.send({"type": "ready", "pid": os.getpid()})
+    try:
+        ctl.run(inbox)
+    except Exception as e:  # pragma: no cover - 防御：循环本身出错时也要尝试保持并断开
+        logger.exception("控制循环异常")
+        ch.send({"type": "fault", "error": f"控制循环异常：{type(e).__name__}: {e}"})
+        with contextlib.suppress(Exception):
+            ctl._hold_here()
+        ctl.exit_code = 3
+    finally:
+        ctl.shutdown()
+        ch.send({"type": "bye", "code": ctl.exit_code})
+        ch.close()
+    return ctl.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

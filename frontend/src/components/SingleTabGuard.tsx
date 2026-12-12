@@ -39,7 +39,12 @@ const SingleTabGuard = ({ children }: { children: ReactNode }) => {
       return;
     }
 
-    myIdRef.current = crypto.randomUUID();
+    // crypto.randomUUID 只在安全上下文（https 或 localhost）里有；经 Tailscale 用 http://100.x 打开时没有，
+    // 直接调用会让整页白屏。这里只需要一个标签页内唯一的 id。
+    myIdRef.current =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     myOpenedAtRef.current = Date.now();
 
     const channel = new BroadcastChannel(CHANNEL);

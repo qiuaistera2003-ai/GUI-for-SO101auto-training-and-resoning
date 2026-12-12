@@ -27,7 +27,12 @@ from lerobot.utils.robot_utils import precise_sleep
 
 from . import episode_media
 from .utils.config import setup_follower_calibration_file
-from .utils.devices import follower_lock, safe_disconnect_device
+from .utils.devices import (
+    PLATFORM_BUSY_MESSAGE,
+    follower_lock,
+    platform_session_active,
+    safe_disconnect_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +76,8 @@ def handle_start_replay(request: ReplayRequest) -> dict[str, Any]:
             return {"success": False, "message": "Teleoperation is currently active. Stop it first."}
         if _rollout.inference_active:
             return {"success": False, "message": "Inference is currently active. Stop it first."}
+        if platform_session_active():
+            return {"success": False, "message": PLATFORM_BUSY_MESSAGE}
         replay_active = True
         replay_error = None
         _stop.clear()

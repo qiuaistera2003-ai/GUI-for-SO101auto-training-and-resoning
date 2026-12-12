@@ -24,7 +24,12 @@ from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
 
 from .utils.config import setup_calibration_files
-from .utils.devices import follower_lock, safe_disconnect_device
+from .utils.devices import (
+    PLATFORM_BUSY_MESSAGE,
+    follower_lock,
+    platform_session_active,
+    safe_disconnect_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +134,8 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
             return {"success": False, "message": "Inference is currently active. Stop it first."}
         if _replay.replay_active:
             return {"success": False, "message": "Replay is currently active. Stop it first."}
+        if platform_session_active():
+            return {"success": False, "message": PLATFORM_BUSY_MESSAGE}
         teleoperation_active = True
 
     robot = None

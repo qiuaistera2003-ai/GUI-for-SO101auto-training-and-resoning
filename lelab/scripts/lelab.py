@@ -330,9 +330,17 @@ def _monitor_processes(processes: Sequence[tuple[str, subprocess.Popen]]) -> Non
                 raise SystemExit(returncode)
 
 
-def _run_prod(*, no_open: bool = False, rebuild: bool = False) -> None:
+def _run_prod(*, no_open: bool = False, rebuild: bool = False, host: str = HOST) -> None:
     """Serve built frontend from backend on a single port."""
     _ensure_port_available("Backend", BACKEND_PORT)
+    if host != HOST:
+        # 机械臂接在 Windows、从 Mac 经 Tailscale 打开控制台时用：--host <Windows 的 Tailscale IP>
+        logger.warning(
+            "LeLab is listening on %s:%d. Anyone who can reach this address can move the arm: "
+            "prefer the machine's Tailscale IP (100.x.y.z) over 0.0.0.0.",
+            host,
+            BACKEND_PORT,
+        )
     if rebuild:
         _run_frontend_build()
     _ensure_frontend_dist()
@@ -342,7 +350,7 @@ def _run_prod(*, no_open: bool = False, rebuild: bool = False) -> None:
 
     config = uvicorn.Config(
         "lelab.server:app",
-        host=HOST,
+        host=host,
         port=BACKEND_PORT,
         log_level="info",
         reload=False,
@@ -471,6 +479,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Do not open a browser automatically.",
     )
     parser.add_argument(
+        "--host",
+        default=HOST,
+        help="Address to listen on in production mode (default 127.0.0.1). "
+        "To use the console from another machine over Tailscale, pass this machine's Tailscale IP.",
+    )
+    parser.add_argument(
         "--stop",
         action="store_true",
         help="Stop a running LeLab (free ports 8000/8080) and exit.",
@@ -492,7 +506,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.dev:
         _run_dev(no_open=args.no_open)
     else:
-        _run_prod(no_open=args.no_open, rebuild=args.rebuild)
+        _run_prod(no_open=args.no_open, rebuild=args.rebuild, host=args.host)
 
 
 if __name__ == "__main__":

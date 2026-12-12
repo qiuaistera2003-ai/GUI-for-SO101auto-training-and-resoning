@@ -41,7 +41,7 @@ from lerobot.utils.device_utils import auto_select_torch_device
 
 from .camera_config import lerobot_camera_settings, validate_camera_rotations
 from .utils.config import setup_follower_calibration_file
-from .utils.devices import follower_lock
+from .utils.devices import PLATFORM_BUSY_MESSAGE, follower_lock, platform_session_active
 
 logger = logging.getLogger(__name__)
 
@@ -325,6 +325,8 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
                 "status_code": 409,
                 "message": "Inference is already active. Stop it first.",
             }
+        if platform_session_active():
+            return {"success": False, "status_code": 409, "message": PLATFORM_BUSY_MESSAGE}
         # Claim the slot now so a concurrent caller losing the race sees us.
         inference_active = True
 

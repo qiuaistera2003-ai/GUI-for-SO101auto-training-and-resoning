@@ -60,6 +60,8 @@ export function useCameraStream(deviceId: string, paused: boolean, size?: Camera
     const onDeviceChange = () => {
       if (hasErrorRef.current) setRetryKey((k) => k + 1);
     };
+    // 非安全上下文（经 Tailscale 用 http://100.x 打开）没有 navigator.mediaDevices
+    if (!navigator.mediaDevices) return;
     navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
     return () =>
       navigator.mediaDevices.removeEventListener("devicechange", onDeviceChange);
@@ -84,6 +86,7 @@ export function useCameraStream(deviceId: string, paused: boolean, size?: Camera
 
     const start = async (attempt: number, sizeIndex: number) => {
       try {
+        if (!navigator.mediaDevices) throw new Error("camera API unavailable (insecure context)");
         stream = await navigator.mediaDevices.getUserMedia({
           video: { deviceId: { exact: deviceId }, ...sizeConstraints(attempts[sizeIndex]) },
         });

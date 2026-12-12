@@ -35,7 +35,12 @@ from .camera_config import lerobot_camera_settings, validate_camera_rotations
 from .episode_media import UnreadableDatasetError, ensure_episode_index, resolve_dataset_dir
 from .utils import hf_auth
 from .utils.config import setup_calibration_files, with_lelab_tag
-from .utils.devices import follower_lock, safe_disconnect_device
+from .utils.devices import (
+    PLATFORM_BUSY_MESSAGE,
+    follower_lock,
+    platform_session_active,
+    safe_disconnect_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +267,8 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
             return {"success": False, "message": "Inference is currently active. Stop it first."}
         if _replay.replay_active:
             return {"success": False, "message": "Replay is currently active. Stop it first."}
+        if platform_session_active():
+            return {"success": False, "message": PLATFORM_BUSY_MESSAGE}
         recording_active = True
         recording_thread = None
         recording_events = None

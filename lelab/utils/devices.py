@@ -16,6 +16,17 @@ from typing import Any
 # start handler checks the others' flags and claims its own under this lock.
 follower_lock = threading.Lock()
 
+PLATFORM_BUSY_MESSAGE = "The SO101 platform console is holding the arms. Disconnect it there first."
+
+
+def platform_session_active() -> bool:
+    """平台控制台（lelab.control）是否正占用机械臂。原有功能的开始按钮用它做互斥。"""
+    try:
+        from ..control.manager import session_manager
+    except Exception:  # pragma: no cover
+        return False
+    return session_manager.owns_hardware()
+
 
 def safe_disconnect_device(device: Any, logger: logging.Logger, context: str = "cleanup") -> None:
     """Disconnect a LeRobot device and force-release resources on failure."""

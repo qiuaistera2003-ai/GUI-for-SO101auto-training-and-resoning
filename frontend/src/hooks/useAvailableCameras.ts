@@ -33,13 +33,17 @@ export function useAvailableCameras({
     try {
       // Need a permission grant before enumerateDevices() returns labels.
       try {
+        if (!navigator.mediaDevices) throw new Error("insecure context");
         const probe = await navigator.mediaDevices.getUserMedia({ video: true });
         probe.getTracks().forEach((t) => t.stop());
       } catch {
         // ignore — we'll still try to enumerate, just without labels
       }
 
-      const browserDevices = (await navigator.mediaDevices.enumerateDevices())
+      // 非安全上下文（经 Tailscale 用 http://100.x 打开）没有 mediaDevices：只用后端的相机列表
+      const browserDevices = (
+        navigator.mediaDevices ? await navigator.mediaDevices.enumerateDevices() : []
+      )
         .filter((d) => d.kind === "videoinput")
         .map((d) => ({ deviceId: d.deviceId, label: d.label }));
 
@@ -93,6 +97,7 @@ export function useAvailableCameras({
     if (!enabled) return;
     refresh();
     const handler = () => refresh();
+    if (!navigator.mediaDevices) return;
     navigator.mediaDevices.addEventListener("devicechange", handler);
     return () =>
       navigator.mediaDevices.removeEventListener("devicechange", handler);

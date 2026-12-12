@@ -12,6 +12,8 @@ import Training from "@/pages/Training";
 import Inference from "@/pages/Inference";
 import EditDataset from "@/pages/EditDataset";
 import Upload from "@/pages/Upload";
+import Console from "@/pages/Console";
+import GlobalEstop from "@/components/platform/GlobalEstop";
 
 import NotFound from "@/pages/NotFound";
 import SingleTabGuard from "@/components/SingleTabGuard";
@@ -48,11 +50,13 @@ function App() {
                           <Route path="/inference" element={<Inference />} />
                           <Route path="/calibration" element={<Calibration />} />
                           <Route path="/edit-dataset" element={<EditDataset />} />
+                          <Route path="/console" element={<Console />} />
 
                           <Route path="*" element={<NotFound />} />
                         </Routes>
                       </OnboardingProvider>
                     </SingleTabGuard>
+                    <GlobalEstop />
                     <Toaster />
                   </BrowserRouter>
                 </DragAndDropProvider>
