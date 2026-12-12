@@ -2,7 +2,7 @@
 
 > 2026-12-12 · 分支 `m1-skeleton`（基于 LeLab `1dcaf42` + LeRobot v0.7.0）
 > 对应方案：`SO101一键操作平台方案-2026-12-12.md` 第 6 节 M1。
-> 部署形态（Shark 12-12 确认）：**机械臂接 Windows，后端跑在 Windows；Mac 经 Tailscale 用浏览器远程控制。**
+> 部署形态：**机械臂接 Windows，后端跑在 Windows；Mac 经 Tailscale 用浏览器远程控制。**
 
 ---
 
@@ -23,9 +23,8 @@
 
 ```powershell
 # 1) 取代码（路径不要有中文和空格）
-git clone <你的学习目录>\SO101平台\lelab-platform-m1.bundle E:\so101\lelab-platform
+git clone https://github.com/qiuaistera2003-ai/GUI-for-SO101auto-training-and-resoning.git E:\so101\lelab-platform
 cd E:\so101\lelab-platform
-git checkout m1-skeleton
 
 # 2) 装进 M0 的环境（--no-deps：依赖 M0 已经装好，不重新解析）
 <激活 M0 环境>

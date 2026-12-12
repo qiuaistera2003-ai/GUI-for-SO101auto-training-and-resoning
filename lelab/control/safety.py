@@ -31,7 +31,7 @@ DEFAULT_JOINT_LIMITS: dict[str, tuple[float, float]] = {
     "elbow_flex": (-110.0, 110.0),
     "wrist_flex": (-110.0, 110.0),
     "wrist_roll": (-170.0, 170.0),
-    # 夹爪下限留 2：你笔记里从臂夹爪扣死会顶着发热
+    # 夹爪下限留 2：从臂夹爪如果扣到物理合拢位以下会一直顶着、发热
     "gripper": (2.0, 100.0),
 }
 
