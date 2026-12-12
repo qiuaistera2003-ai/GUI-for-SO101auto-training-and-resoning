@@ -19,7 +19,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import UrdfViewer from "@/components/UrdfViewer";
+import DualArmViewer from "@/components/platform/DualArmViewer";
+import ArmControlPanel from "@/components/platform/ArmControlPanel";
+import type { TelemetryM2 } from "@/lib/m2Api";
 import EstopButton, { useEstop } from "@/components/platform/EstopButton";
 import StateBanner from "@/components/platform/StateBanner";
 import ProfileEditor from "@/components/platform/ProfileEditor";
@@ -197,7 +199,6 @@ const ConsolePage: React.FC = () => {
 
   const m1Modes = modes.filter((m) => m.module === "M1");
   const laterModes: { label: string; module: string }[] = [
-    { label: "只动从臂 / 只动主臂 / 回安全位", module: "M2" },
     { label: "本机 / 局域网 / 云端推理（含 RTC）", module: "M3" },
     { label: "DAgger 接管纠正", module: "M4" },
   ];
@@ -215,7 +216,7 @@ const ConsolePage: React.FC = () => {
           <ArrowLeft className="h-5 w-5" />
         </Button>
         <div className="text-sm text-gray-400 hidden md:block">
-          SO101 控制台 <span className="text-gray-600">· M1 骨架</span>
+          SO101 控制台 <span className="text-gray-600">· M2 主从臂</span>
         </div>
         <div className="flex-1 min-w-0">
           <StateBanner status={status} modeLabel={modeLabel} />
@@ -425,8 +426,17 @@ const ConsolePage: React.FC = () => {
             </div>
           </Panel>
 
+          <Panel title="③ 主从臂分别操控">
+            <ArmControlPanel
+              status={status}
+              telemetry={telemetry as TelemetryM2 | null}
+              modes={modes}
+              profile={activeProfile}
+            />
+          </Panel>
+
           {running && isSimLike && (
-            <Panel title="③ 模拟故障（测试守卫和看门狗）">
+            <Panel title="④ 模拟故障（测试守卫和看门狗）">
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <Button
                   size="sm"
@@ -490,10 +500,10 @@ const ConsolePage: React.FC = () => {
         {/* 中：三维 + 曲线 */}
         <div className="flex flex-col gap-3 min-h-[60vh]">
           <div className="flex-1 bg-gray-900 border border-gray-800 rounded-lg overflow-hidden min-h-[40vh] relative">
-            <UrdfViewer />
-            <div className="absolute top-2 left-2 text-xs text-gray-400 bg-black/60 rounded px-2 py-1">
-              三维：从臂实测（M2 会加上半透明主臂和目标）
-            </div>
+            <DualArmViewer
+              telemetry={telemetry as TelemetryM2 | null}
+              running={running}
+            />
           </div>
           <Panel
             title="跟随曲线（最近 6 秒）"

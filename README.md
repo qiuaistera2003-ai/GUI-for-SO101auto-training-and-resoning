@@ -1,6 +1,7 @@
 > **这是 [LeLab](https://github.com/huggingface/leLab)（Apache-2.0，Hugging Face）的分支**，在它上面做 SO101 一键操作平台：
 > 遥操作采集、推理、接管续训、RTC 选择、主从臂分别操控、实时三维等，目标是"点按钮就能操作 + 可视化"。
 > 当前进度：**M1 平台骨架**（会话管理器、状态机、急停、看门狗、安全守卫、模拟臂、控制台页面 `/console`），说明和真机待测清单见 [PLATFORM_M1.md](PLATFORM_M1.md)。
+> 分支 `m2-dual-arm`：**M2 主从臂分别操控 + 双臂三维**（只动从臂 / 只动主臂 / 反向镜像 / 冻结 / 回安全位、末端点动、双臂实时位姿），见 [PLATFORM_M2.md](PLATFORM_M2.md)。
 > 基于 LeLab `1dcaf42` 与 LeRobot v0.7.0；LeLab 原有说明保留在下面，许可证见 [LICENSE](LICENSE)。
 
 <h1 align="center">🦾 LeLab</h1>
