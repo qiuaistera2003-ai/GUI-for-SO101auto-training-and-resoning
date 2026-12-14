@@ -2,8 +2,14 @@ import { Fetcher, apiRequest } from "./apiClient";
 
 export interface JobCheckpoint {
   step: number;
-  source: "local" | "hub";
+  // ssh：云端（SSH）训练、还没取回本机的检查点
+  source: "local" | "hub" | "ssh";
   ref: string;
+  // 云端（SSH）训练：检查点在云端的目录（取回后也保留）
+  remote_path?: string | null;
+  fetch_state?: "running" | "failed" | null;
+  fetch_progress?: number | null;
+  fetch_error?: string | null;
 }
 
 /** Camera name → the resolution a checkpoint was trained or a dataset recorded at. */

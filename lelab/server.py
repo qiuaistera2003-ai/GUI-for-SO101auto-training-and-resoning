@@ -50,6 +50,7 @@ from .genmap.api import router as genmap_router
 from .hil.api import router as hil_router
 from .inference import servers as inference_servers
 from .inference.api import router as inference_router
+from .inference.settings import SSHSettings
 from .jobs import (
     JobAlreadyRunningError,
     JobNotFoundError,
@@ -885,6 +886,41 @@ def stop_job(job_id: str):
         raise HTTPException(status_code=409, detail=f"Job {job_id!r} is not running") from exc
 
 
+@app.post("/jobs/{job_id}/checkpoints/{step}/fetch")
+def fetch_job_checkpoint(job_id: str, step: int):
+    """云端（SSH）训练：把一个检查点取回本机（后台进行，进度见 /jobs/{id}/checkpoints 的 fetch_*）。"""
+    try:
+        return job_registry.fetch_checkpoint(job_id, step, wait=False)
+    except JobNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"Job {job_id!r} not found") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/jobs/runners/ssh")
+def get_ssh_runner_presets():
+    """云端（SSH）训练可选的目标机：推理中心各档案填过的 SSH 设置，加上次训练用的那一套。"""
+    from lelab.runners.ssh_cloud import load_last_ssh, ssh_presets
+
+    last = load_last_ssh()
+    return {"presets": ssh_presets(), "last": last.model_dump(mode="json") if last else None}
+
+
+@app.post("/jobs/runners/ssh/check")
+def check_ssh_runner(body: SSHSettings):
+    """测一次目标机：能不能登录、GPU、激活命令之后有没有 lerobot、工作目录剩余空间。"""
+    from lelab.runners.ssh_cloud import check_target
+
+    if not body.host.strip():
+        raise HTTPException(status_code=400, detail="还没填主机地址")
+    try:
+        return check_target(body)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.delete("/jobs/{job_id}", status_code=204)
 def delete_job(job_id: str):
     try:
@@ -978,8 +1014,14 @@ def get_precision_plan(
 
     from .precision import supports_weight_dtype, training_plan
 
-    is_cloud = runner != "local"
-    dev = None if is_cloud else device or auto_select_torch_device().type
+    # 和 build_training_command 一样：HF 云端不指定设备；云端（SSH）没指定就是 cuda；本机自动探测
+    is_cloud = runner == "hf_cloud"
+    if is_cloud:
+        dev = None
+    elif runner == "ssh_cloud":
+        dev = device or "cuda"
+    else:
+        dev = device or auto_select_torch_device().type
     plan = training_plan(policy_type, precision, device=dev, is_cloud=is_cloud)
     return {**plan.to_dict(), "device": dev, "weights": supports_weight_dtype(policy_type)}
 

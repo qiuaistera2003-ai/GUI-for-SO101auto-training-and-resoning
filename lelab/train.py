@@ -168,7 +168,14 @@ def build_training_command(
 
     # Policy device / AMP / hub
     is_cloud = job_target is not None and job_target.runner == "hf_cloud"
-    device = None if is_cloud else request.policy_device or auto_select_torch_device().type
+    # 云端（SSH）：命令在云端机器上跑，本机的设备探测不算数；没指定就按租卡的常见情况用 cuda
+    is_ssh = job_target is not None and job_target.runner == "ssh_cloud"
+    if is_cloud:
+        device = None
+    elif is_ssh:
+        device = request.policy_device or "cuda"
+    else:
+        device = request.policy_device or auto_select_torch_device().type
     plan = precision_plan_for(request, device=device, is_cloud=is_cloud)
     use_amp = request.policy_use_amp if plan is None else bool(plan.use_amp)
     cmd.extend(["--policy.use_amp", "true" if use_amp else "false"])

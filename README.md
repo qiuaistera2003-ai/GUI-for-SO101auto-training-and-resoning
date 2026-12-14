@@ -80,6 +80,8 @@ cd so101-platform
 
 **大模型放云端**：推理中心「在哪跑」选「云端 AutoDL」，填自己 GPU 服务器的 SSH 信息，页面会依次测 SSH、上传模型、启动推理服务、建隧道。这条链路只在本地模拟的 SSH 服务器上测过，没连过真 AutoDL，见 [PLATFORM_M3.md](PLATFORM_M3.md)。
 
+**大模型也在云端训**：训练页「在哪训练」选「云端（SSH）」，接管续训页「在哪训」选「云端」，数据集自动传上去、在云端跑 lerobot-train，断线不丢，检查点按需取回或直接用于云端推理。同样只在本地模拟的 SSH 服务器上测过，见 [PLATFORM_CLOUD_TRAIN.md](PLATFORM_CLOUD_TRAIN.md)。
+
 ## 完整闭环
 
 ```mermaid
@@ -121,7 +123,8 @@ flowchart LR
 [M3 推理中心（本机 / 云端、RTC）](PLATFORM_M3.md) ·
 [M4 接管续训闭环（DAgger）](PLATFORM_M4.md) ·
 [MuJoCo 仿真](PLATFORM_SIM.md) ·
-[泛化热力图](PLATFORM_GENMAP.md)。
+[泛化热力图](PLATFORM_GENMAP.md) ·
+[云端（SSH）训练 / 微调](PLATFORM_CLOUD_TRAIN.md)。
 这些文档里的启动方式（设 `PYTHONPATH`、`python -m lelab.scripts.lelab`）是开发时的写法，现在用上面的 `start` 脚本就行。
 
 ## 常见问题

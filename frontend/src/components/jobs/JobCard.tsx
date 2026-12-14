@@ -19,6 +19,7 @@ import {
   listJobCheckpoints,
 } from "@/lib/checkpointsApi";
 import CheckpointDropdown from "@/components/jobs/CheckpointDropdown";
+import SshCheckpointFetch from "@/components/jobs/SshCheckpointFetch";
 
 interface Props {
   job: JobRecord;
@@ -60,14 +61,19 @@ const JobCard: React.FC<Props> = ({ job, onStop, onDelete, onPlay }) => {
       ? Math.min(100, (job.metrics.current_step / job.metrics.total_steps) * 100)
       : 0;
 
+  const isSsh = job.runner === "ssh_cloud";
   const subtitle = isImported
     ? importedSource
+    : isSsh && isRunning && !job.remote_launched
+    ? `上传到云端 ${job.ssh?.host ?? ""}…`
+    : isSsh && (isStarting || isRunning)
+    ? `云端 ${job.ssh?.host ?? ""} · ${isStarting ? "starting…" : `started ${relativeTime(job.started_at)}`}`
     : isStarting
     ? "starting…"
     : isRunning
     ? `started ${relativeTime(job.started_at)}`
     : job.ended_at != null
-    ? `ended ${relativeTime(job.ended_at)}`
+    ? `${isSsh ? `云端 ${job.ssh?.host ?? ""} · ` : ""}ended ${relativeTime(job.ended_at)}`
     : present.label.toLowerCase();
 
   const [checkpoints, setCheckpoints] = useState<JobCheckpoint[]>([]);
@@ -124,6 +130,9 @@ const JobCard: React.FC<Props> = ({ job, onStop, onDelete, onPlay }) => {
 
   const showProgressBar = isRunning;
   const showInferenceRow = checkpoints.length > 0 && selectedStep != null;
+  const selected = checkpoints.find((c) => c.step === selectedStep);
+  // 还在云端的检查点：先取回本机才能在本机跑推理
+  const selectedRemoteOnly = selected?.source === "ssh";
 
   return (
     <Card
@@ -203,14 +212,19 @@ const JobCard: React.FC<Props> = ({ job, onStop, onDelete, onPlay }) => {
               selectedStep={selectedStep}
               onChange={setSelectedStep}
             />
-            <Button
-              size="icon"
-              onClick={handlePlay}
-              className="h-8 w-8 bg-green-500 hover:bg-green-600 text-white"
-              aria-label="Run inference with this checkpoint"
-            >
-              <Play className="w-4 h-4" />
-            </Button>
+            {isSsh && (
+              <SshCheckpointFetch jobId={job.id} checkpoint={selected} onCheckpoints={setCheckpoints} compact />
+            )}
+            {!selectedRemoteOnly && (
+              <Button
+                size="icon"
+                onClick={handlePlay}
+                className="h-8 w-8 bg-green-500 hover:bg-green-600 text-white"
+                aria-label="Run inference with this checkpoint"
+              >
+                <Play className="w-4 h-4" />
+              </Button>
+            )}
           </div>
         ) : null}
       </CardContent>

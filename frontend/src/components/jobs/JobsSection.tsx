@@ -176,7 +176,8 @@ const JobsSection: React.FC = () => {
     [filteredJobs],
   );
   const trackedCloudJobs = useMemo(
-    () => filteredJobs.filter((j) => j.runner === "hf_cloud"),
+    // 云端（SSH）训练也放在这一组：都是在别的机器上跑、检查点要取回的
+    () => filteredJobs.filter((j) => j.runner === "hf_cloud" || j.runner === "ssh_cloud"),
     [filteredJobs],
   );
   const importedJobs = useMemo(

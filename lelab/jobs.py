@@ -38,6 +38,7 @@ from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import AliasChoices, BaseModel, Field
 
+from .inference.settings import SSHSettings
 from .train import TrainingRequest
 
 logger = logging.getLogger(__name__)
@@ -48,10 +49,16 @@ JobState = Literal["running", "done", "failed", "interrupted"]
 
 class JobTarget(BaseModel):
     """Where a job should run. `local` ⇒ LocalJobRunner. `hf_cloud` requires
-    a non-empty `flavor` from HfApi.list_jobs_hardware()."""
+    a non-empty `flavor` from HfApi.list_jobs_hardware(). `ssh_cloud` ⇒
+    SshCloudJobRunner on a machine reached over SSH (AutoDL etc.), which
+    requires `ssh` with a host."""
 
-    runner: Literal["local", "hf_cloud"] = "local"
+    runner: Literal["local", "hf_cloud", "ssh_cloud"] = "local"
     flavor: str | None = None
+    # ssh_cloud：目标机的 SSH 设置（和推理中心「云端」同一套字段）
+    ssh: SSHSettings | None = None
+    # ssh_cloud：训练正常结束后，自动把最后一个检查点取回本机
+    fetch_final: bool = False
 
 
 class TrainingMetrics(BaseModel):
@@ -79,7 +86,7 @@ class JobRecord(BaseModel):
     exit_code: int | None = None
     error_message: str | None = None
     metrics: TrainingMetrics = TrainingMetrics()
-    runner: Literal["local", "hf_cloud", "imported"] = "local"
+    runner: Literal["local", "hf_cloud", "ssh_cloud", "imported"] = "local"
     # PID of the detached subprocess (local runner only); survives uvicorn
     # --reload so a fresh registry can re-attach by tailing the log file.
     process_pid: int | None = None
@@ -96,6 +103,13 @@ class JobRecord(BaseModel):
     # Number of checkpoints currently visible (local: filesystem; cloud:
     # Hub repo). Filled in by JobRegistry.list/get; persisted as zero.
     checkpoint_count: int = 0
+    # ssh_cloud：目标机、云端运行目录（<workdir>/train/<id>）、训练进程是否已在云端启动
+    # （启动后断线 / 平台重启都能接回）、云端 checkpoints/ 下的目录名、是否训练完自动取回
+    ssh: SSHSettings | None = None
+    remote_dir: str | None = None
+    remote_launched: bool = False
+    remote_checkpoints: list[str] = Field(default_factory=list)
+    fetch_final: bool = False
 
 
 class JobCheckpoint(BaseModel):
@@ -106,8 +120,14 @@ class JobCheckpoint(BaseModel):
     snapshot_download for hub refs)."""
 
     step: int
-    source: Literal["local", "hub"]
+    source: Literal["local", "hub", "ssh"]
     ref: str
+    # ssh_cloud：检查点在云端的 pretrained_model 目录（取回本机后也保留：云端推理直接用它）
+    remote_path: str | None = None
+    # ssh_cloud 还没取回的检查点：取回进度（running / failed）
+    fetch_state: Literal["running", "failed"] | None = None
+    fetch_progress: float | None = None
+    fetch_error: str | None = None
 
 
 class MetricsHistoryPoint(BaseModel):
@@ -651,6 +671,21 @@ def _with_default_trackio_space(config: TrainingRequest) -> TrainingRequest:
     return config.model_copy(update={"trackio_space_id": f"{info['name']}/lelab-trackio"})
 
 
+def _with_demo_plugin(config: TrainingRequest) -> TrainingRequest:
+    """从平台演示模型（type=lelab_demo）微调时，自动带上演示策略插件，训练页里不用另外填。"""
+    if not config.policy_path or config.policy_discover_packages_path:
+        return config
+    try:
+        cfg = json.loads((Path(config.policy_path).expanduser() / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return config
+    if cfg.get("type") != "lelab_demo":
+        return config
+    return config.model_copy(
+        update={"policy_discover_packages_path": "lelab.inference.demo", "policy_type": "lelab_demo"}
+    )
+
+
 def _job_dir(output_root: Path, job_id: str) -> Path:
     return output_root / job_id
 
@@ -708,6 +743,9 @@ class JobRegistry:
 
         # repo_id -> (expires_at_epoch, checkpoint list)
         self._cloud_ckpt_cache: dict[str, tuple[float, list[JobCheckpoint]]] = {}
+
+        # ssh_cloud 检查点取回：(job_id, 目录名) -> {"state", "done", "total", "error", "thread"}
+        self._fetches: dict[tuple[str, str], dict] = {}
 
         # Fired (best-effort) on every state change: new job, stop initiated,
         # watchdog finalisation, delete. Server wires this to a WebSocket
@@ -838,7 +876,10 @@ class JobRegistry:
         target = target or JobTarget()
         if target.runner == "hf_cloud" and not target.flavor:
             raise ValueError("flavor is required when runner is hf_cloud")
+        if target.runner == "ssh_cloud" and (target.ssh is None or not target.ssh.host.strip()):
+            raise ValueError("云端（SSH）训练要先填目标机的主机地址")
         config = _with_default_trackio_space(config)
+        config = _with_demo_plugin(config)
 
         with self._lock:
             # Local trainings are bounded by this machine's GPU/USB resources,
@@ -862,6 +903,8 @@ class JobRegistry:
                 started_at=time.time(),
                 runner=target.runner,
                 hf_flavor=target.flavor,
+                ssh=target.ssh if target.runner == "ssh_cloud" else None,
+                fetch_final=target.fetch_final if target.runner == "ssh_cloud" else False,
             )
 
             job_dir.mkdir(parents=True, exist_ok=True)
@@ -871,6 +914,18 @@ class JobRegistry:
             log_path = _job_log_path(self._output_root, job_id)
             if target.runner == "local":
                 runner = LocalJobRunner(record.metrics, log_file_path=log_path)
+            elif target.runner == "ssh_cloud":
+                from .runners.ssh_cloud import SshCloudJobRunner, save_last_ssh
+
+                save_last_ssh(target.ssh)
+                runner = SshCloudJobRunner(
+                    record.metrics,
+                    log_path,
+                    target.ssh,
+                    local_output_dir=lerobot_output_dir,
+                    total_steps=config.steps,
+                    fetch_final=target.fetch_final,
+                )
             else:
                 runner = HfCloudJobRunner(record.metrics, log_path, target.flavor)
 
@@ -1059,10 +1114,96 @@ class JobRegistry:
             return _list_imported_local(record.output_dir)
         if record.runner == "local":
             return _list_local_checkpoints(record.output_dir)
+        if record.runner == "ssh_cloud":
+            return self._ssh_checkpoints(record)
         # Cloud: _list_imported_hub prefers the checkpoints/<step>/ tree (pushed when
         # save_checkpoint_to_hub is on) and falls back to the final model at the repo
         # root, so a finished run is always reachable even with no per-step tree.
         return self._list_cloud_cached(record.hf_repo_id)
+
+    def _ssh_checkpoints(self, record: JobRecord) -> builtins.list[JobCheckpoint]:
+        """云端（SSH）任务的检查点：云端有的每一个都列出来；已取回本机的 source=local（ref 是本机目录，
+        推理、部署直接用），还在云端的 source=ssh（ref 是 ssh:<任务>@<目录名>，推理时会先自动取回）。
+        两种都带 remote_path，云端推理用它。"""
+        local = {c.step: c for c in _list_local_checkpoints(record.output_dir)}
+        out: builtins.list[JobCheckpoint] = []
+        for name in record.remote_checkpoints:
+            try:
+                step = int(name)
+            except ValueError:
+                continue
+            remote_path = f"{record.remote_dir}/run/checkpoints/{name}/pretrained_model"
+            if step in local:
+                c = local.pop(step)
+                c.remote_path = remote_path
+                out.append(c)
+                continue
+            c = JobCheckpoint(step=step, source="ssh", ref=f"ssh:{record.id}@{name}", remote_path=remote_path)
+            st = self._fetches.get((record.id, name))
+            if st is not None:
+                c.fetch_state = st["state"]
+                c.fetch_error = st.get("error")
+                if st.get("total"):
+                    c.fetch_progress = min(1.0, st["done"] / st["total"])
+            out.append(c)
+        out.extend(local.values())
+        out.sort(key=lambda c: c.step)
+        return out
+
+    def fetch_checkpoint(self, job_id: str, step: int, *, wait: bool = False) -> dict:
+        """把云端（SSH）任务的一个检查点取回本机 <output_dir>/checkpoints/<目录名>/pretrained_model。
+
+        后台线程里做；wait=True 时等它做完（推理用 ssh: 引用时），失败抛 RuntimeError。
+        返回 {"state": "done" | "running", "ref": 本机目录（done 时）}。"""
+        with self._lock:
+            record = self._records.get(job_id)
+        if record is None:
+            raise JobNotFoundError(job_id)
+        if record.runner != "ssh_cloud" or record.ssh is None:
+            raise ValueError("只有云端（SSH）训练的检查点需要取回")
+        ckpt = next((c for c in self._ssh_checkpoints(record) if c.step == step), None)
+        if ckpt is None:
+            raise FileNotFoundError(f"任务 {job_id} 没有第 {step} 步的检查点")
+        if ckpt.source == "local":
+            return {"state": "done", "ref": ckpt.ref}
+        name = ckpt.ref.rsplit("@", 1)[1]
+        key = (job_id, name)
+        local = Path(record.output_dir) / "checkpoints" / name / "pretrained_model"
+        with self._lock:
+            st = self._fetches.get(key)
+            if st is None or st["state"] != "running":
+                st = {"state": "running", "done": 0, "total": None, "error": None}
+                self._fetches[key] = st
+                t = threading.Thread(
+                    target=self._do_fetch,
+                    args=(record, ckpt.remote_path, local, st, key),
+                    name=f"fetch-{job_id}-{name}",
+                    daemon=True,
+                )
+                st["thread"] = t
+                t.start()
+            thread = st["thread"]
+        self._notify_change()
+        if not wait:
+            return {"state": "running"}
+        thread.join()
+        if st["state"] == "failed":
+            raise RuntimeError(st.get("error") or "取回失败")
+        return {"state": "done", "ref": str(local.resolve())}
+
+    def _do_fetch(self, record: JobRecord, remote: str, local: Path, st: dict, key: tuple[str, str]) -> None:
+        from .runners.ssh_cloud import fetch_dir, remote_size
+
+        try:
+            st["total"] = remote_size(record.ssh, remote)
+            fetch_dir(record.ssh, remote, local, on_bytes=lambda n: st.__setitem__("done", n))
+            with self._lock:
+                self._fetches.pop(key, None)
+        except Exception as exc:
+            logger.warning("Fetching %s from %s failed: %s", remote, record.ssh.host, exc)
+            st["state"] = "failed"
+            st["error"] = str(exc)
+        self._notify_change()
 
     def list_checkpoints(self, job_id: str) -> builtins.list[JobCheckpoint]:
         """Return checkpoints saved for this job, ascending by step.
@@ -1107,7 +1248,12 @@ class JobRegistry:
         match = next((c for c in ckpts if c.step == step), None)
         if match is None:
             raise FileNotFoundError(f"No checkpoint at step {step} for job {record.id}")
-        cfg = _read_checkpoint_config(match)
+        if match.source == "ssh":
+            from .runners.ssh_cloud import read_remote_json
+
+            cfg = read_remote_json(record.ssh, f"{match.remote_path}/config.json")
+        else:
+            cfg = _read_checkpoint_config(match)
         policy_type = cfg.get("type")
         image_features: dict[str, dict[str, int]] = {}
         for full_name, feat in (cfg.get("input_features") or {}).items():
@@ -1199,6 +1345,29 @@ class JobRegistry:
                     )
                     runner.reattach(record.hf_job_id)
                     self._runners[record.id] = runner
+                elif (
+                    record.runner == "ssh_cloud"
+                    and record.ssh is not None
+                    and record.remote_dir
+                    and record.remote_launched
+                ):
+                    # 云端进程用 nohup 跑着，平台重启不影响它：从记下的字节位置接着读日志
+                    logger.info("Re-attaching to SSH cloud job %s (%s)", record.id, record.remote_dir)
+                    from .runners.ssh_cloud import SshCloudJobRunner
+
+                    runner = SshCloudJobRunner(
+                        record.metrics,
+                        _job_log_path(self._output_root, record.id),
+                        record.ssh,
+                        local_output_dir=record.output_dir,
+                        total_steps=record.config.steps,
+                        fetch_final=record.fetch_final,
+                        remote_dir=record.remote_dir,
+                        launched=True,
+                        remote_checkpoints=record.remote_checkpoints,
+                    )
+                    runner.reattach()
+                    self._runners[record.id] = runner
                 else:
                     # Malformed running record — mark interrupted.
                     record.state = "interrupted"
@@ -1245,6 +1414,8 @@ class JobRegistry:
                 # seconds after start; capture them onto the record once parsed.
                 if record.runner == "hf_cloud":
                     self._sync_cloud_ids(record, runner)
+                if record.runner == "ssh_cloud":
+                    self._sync_ssh(record, runner)
                 # Persist metric snapshot at most once per second.
                 self._persist(record, force=False)
                 progress_snapshots.append(
@@ -1263,6 +1434,8 @@ class JobRegistry:
             # submitted then failed fast) so checkpoint listing has the repo id.
             if record.runner == "hf_cloud":
                 self._sync_cloud_ids(record, runner)
+            if record.runner == "ssh_cloud":
+                self._sync_ssh(record, runner)
             rc = runner.returncode()
             with self._lock:
                 if record.tracking_url is None:
@@ -1271,7 +1444,9 @@ class JobRegistry:
                 record.ended_at = time.time()
                 record.exit_code = rc
                 if rc != 0 and record.error_message is None:
-                    record.error_message = f"Job exited with code {rc}"
+                    getter = getattr(runner, "error_message", None)
+                    msg = getter() if callable(getter) else None
+                    record.error_message = msg or f"Job exited with code {rc}"
                 self._runners.pop(jid, None)
             self._persist(record, force=True)
             self._notify_change()
@@ -1295,6 +1470,27 @@ class JobRegistry:
                 changed = True
         if changed:
             self._persist(record, force=True)
+
+    def _sync_ssh(self, record: JobRecord, runner: JobRunner) -> None:
+        """把云端运行目录、是否已启动、云端检查点列表抄到记录上；第一次出现 / 有变化就立刻落盘，
+        这样平台重启后能按 job.json 接回云端训练。"""
+        remote_dir = runner.remote_dir()  # type: ignore[attr-defined]
+        launched = runner.launched()  # type: ignore[attr-defined]
+        ckpts = runner.remote_checkpoints()  # type: ignore[attr-defined]
+        changed = False
+        with self._lock:
+            if remote_dir and record.remote_dir != remote_dir:
+                record.remote_dir = remote_dir
+                changed = True
+            if launched and not record.remote_launched:
+                record.remote_launched = True
+                changed = True
+            if ckpts != record.remote_checkpoints:
+                record.remote_checkpoints = ckpts
+                changed = True
+        if changed:
+            self._persist(record, force=True)
+            self._notify_change()
 
     def _persist(self, record: JobRecord, force: bool) -> None:
         now = time.time()

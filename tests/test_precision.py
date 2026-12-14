@@ -319,3 +319,18 @@ def test_local_server_applies_precision(tmp_path, monkeypatch):
         assert any("LELAB 精度：lelab_demo 没有参数精度开关" in ln for ln in st["logs"]), st["logs"][-8:]
     finally:
         servers.local_server.stop()
+
+
+def test_ssh_cloud_training_carries_precision():
+    """云端（SSH）微调和本机共用 build_training_command：精度参数一样带上，设备默认 cuda。"""
+    from lelab.jobs import JobTarget
+    from lelab.train import TrainingRequest, build_training_command
+
+    target = JobTarget(runner="ssh_cloud")
+    req = TrainingRequest(dataset_repo_id="me/ds", policy_type="pi05", policy_precision="half")
+    cmd = build_training_command(req, "/root/run", "python", job_target=target)
+    assert _flag(cmd, "--policy.dtype") == "bfloat16"
+    req = TrainingRequest(dataset_repo_id="me/ds", policy_type="act", policy_precision="half")
+    cmd = build_training_command(req, "/root/run", "python", job_target=target)
+    assert _flag(cmd, "--policy.device") == "cuda"
+    assert _flag(cmd, "--accelerator.mixed_precision") == "fp16"

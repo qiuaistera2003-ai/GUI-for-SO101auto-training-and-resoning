@@ -1,7 +1,11 @@
 import type { Precision } from "@/lib/precision";
+import type { JobTargetSpec } from "@/lib/jobsApi";
 
 export interface TrainingConfig {
-  target: { runner: "local" | "hf_cloud"; flavor?: string };
+  target: JobTargetSpec;
+
+  // 从已有模型继续训（微调）：本机检查点目录、云端路径或 Hugging Face 模型名。空 = 从头训
+  policy_path?: string;
 
   // Dataset configuration
   dataset_repo_id: string;

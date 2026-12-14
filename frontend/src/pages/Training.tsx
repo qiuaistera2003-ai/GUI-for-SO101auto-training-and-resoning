@@ -33,6 +33,7 @@ import {
 } from "@/lib/jobsApi";
 import { JobCheckpoint, listJobCheckpoints } from "@/lib/checkpointsApi";
 import CheckpointDropdown from "@/components/jobs/CheckpointDropdown";
+import SshCheckpointFetch from "@/components/jobs/SshCheckpointFetch";
 import InferenceModal from "@/components/landing/InferenceModal";
 import { useRobots } from "@/hooks/useRobots";
 
@@ -71,6 +72,7 @@ function configToRequest(c: TrainingConfig): TrainingRequest {
   return {
     target: c.target,
     dataset_repo_id: c.dataset_repo_id,
+    policy_path: c.policy_path?.trim() || undefined,
     policy_type: c.policy_type,
     steps: c.steps,
     batch_size: c.batch_size,
@@ -287,18 +289,23 @@ const ConfigurationMode: React.FC = () => {
     trainingConfig.target.runner === "hf_cloud" && !trainingConfig.target.flavor;
   const localBlocked =
     trainingConfig.target.runner === "local" && localJobRunning;
+  const sshMissingHost =
+    trainingConfig.target.runner === "ssh_cloud" && !trainingConfig.target.ssh?.host?.trim();
   const startDisabled =
     isStarting ||
     !trainingConfig.dataset_repo_id.trim() ||
     localBlocked ||
     (targetRequiresAuth && !authenticated) ||
-    targetMissingFlavor;
+    targetMissingFlavor ||
+    sshMissingHost;
   const startTooltip = localBlocked
     ? "Another local training is already running"
     : targetRequiresAuth && !authenticated
     ? "Log in to Hugging Face to use cloud compute"
     : targetMissingFlavor
     ? "Select a hardware flavor"
+    : sshMissingHost
+    ? "先填云端主机（或粘贴 AutoDL 登录命令）"
     : undefined;
 
   return (
@@ -568,6 +575,14 @@ const MonitoringMode: React.FC<{ jobId: string }> = ({ jobId }) => {
                   <span className="text-xs px-2 py-0.5 rounded bg-amber-900/40 text-amber-200 border border-amber-700">
                     HF · {job.hf_flavor ?? "cloud"}
                   </span>
+                ) : job.runner === "ssh_cloud" ? (
+                  <span
+                    className="text-xs px-2 py-0.5 rounded bg-sky-900/40 text-sky-200 border border-sky-700"
+                    title={job.remote_dir ?? undefined}
+                    data-testid="ssh-job-badge"
+                  >
+                    云端 · {job.ssh?.user}@{job.ssh?.host}
+                  </span>
                 ) : (
                   <span className="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-200 border border-slate-600">
                     Local
@@ -628,9 +643,24 @@ const MonitoringMode: React.FC<{ jobId: string }> = ({ jobId }) => {
                 selectedStep={selectedStep}
                 onChange={setSelectedStep}
               />
+              {job.runner === "ssh_cloud" && (
+                <SshCheckpointFetch
+                  jobId={jobId}
+                  checkpoint={checkpoints.find((c) => c.step === selectedStep)}
+                  onCheckpoints={setCheckpoints}
+                />
+              )}
               <Button
                 onClick={() => setInferenceModalOpen(true)}
-                disabled={selectedStep == null}
+                disabled={
+                  selectedStep == null ||
+                  checkpoints.find((c) => c.step === selectedStep)?.source === "ssh"
+                }
+                title={
+                  checkpoints.find((c) => c.step === selectedStep)?.source === "ssh"
+                    ? "检查点还在云端：先点「取回本机」"
+                    : undefined
+                }
                 className="bg-green-500 hover:bg-green-600 text-white"
               >
                 <Play className="w-4 h-4 mr-2" />
