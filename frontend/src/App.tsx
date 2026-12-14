@@ -15,6 +15,7 @@ import Upload from "@/pages/Upload";
 import Console from "@/pages/Console";
 import InferenceCenter from "@/pages/InferenceCenter";
 import HilLoop from "@/pages/HilLoop";
+import GenMap from "@/pages/GenMap";
 import GlobalEstop from "@/components/platform/GlobalEstop";
 import LoopNavigator from "@/components/guide/LoopNavigator";
 
@@ -56,6 +57,7 @@ function App() {
                           <Route path="/console" element={<Console />} />
                           <Route path="/inference-center" element={<InferenceCenter />} />
                           <Route path="/hil" element={<HilLoop />} />
+                          <Route path="/genmap" element={<GenMap />} />
 
                           <Route path="*" element={<NotFound />} />
                         </Routes>

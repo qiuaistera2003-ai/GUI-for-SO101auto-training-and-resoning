@@ -115,14 +115,20 @@ export const LOOP_STEPS: LoopStep[] = [
     n: 0,
     title: "仿真试跑",
     short: "上真机前在 MuJoCo 仿真里跑一遍策略",
-    where: "开发中",
+    route: "/inference-center",
+    where: "首页右上「推理中心」→ 运行区选 mujoco-cube",
     real: [
-      "MuJoCo 仿真后端还在开发中。做好后，可以先在仿真里跑一遍新模型，确认动作方向、幅度正常，再上真机。",
+      "推理中心运行区选 mujoco-cube → 连接：从臂换成 MuJoCo 物理仿真里的 SO-101，桌上有一个红色方块和一个绿色目标区。",
+      "① 模型选第 4 步训出的检查点 → 开始推理，在仿真画面里确认动作方向、幅度正常，再上真机。",
+      "想看模型在哪些位置能做对：首页右上「泛化热力图」，仿真里每一回合的方块位置和成败会自动画在桌面图上。",
     ],
-    sim: ["开发中。"],
-    done: "开发中。",
+    sim: [
+      "控制台档案选 mujoco-cube → 连接 → 镜像遥操作，点「新回合（方块随机放）」换方块位置，「方块放进目标区」看成功判定。",
+      "推理中心运行区选 mujoco-cube →「用演示模型」→ 开始推理，演示策略在仿真里跑。",
+    ],
+    done: "仿真画面里从臂按策略在动；MuJoCo 面板上的回合数、成功次数在更新。",
+    tips: ["要装 mujoco（一键安装脚本已经装好；手动装：pip install mujoco）。不装的话其它功能照常，只有 mujoco-cube 连不上。"],
     optional: true,
-    wip: true,
   },
   {
     id: "infer",
@@ -221,6 +227,7 @@ const ROUTE_STEPS: [prefix: string, ids: string[]][] = [
   ["/inference-center", ["infer"]],
   ["/inference", ["infer"]],
   ["/hil", ["hil", "finetune", "deploy"]],
+  ["/genmap", ["sim-test"]],
 ];
 
 export function stepsForPath(pathname: string): LoopStep[] {

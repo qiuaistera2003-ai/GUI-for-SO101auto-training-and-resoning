@@ -33,6 +33,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import DualArmViewer from "@/components/platform/DualArmViewer";
+import SimScenePanel from "@/components/platform/SimScenePanel";
+import { isMujocoSession } from "@/lib/platformApi";
 import EstopButton from "@/components/platform/EstopButton";
 import StateBanner from "@/components/platform/StateBanner";
 import { C, LineChart, Stat } from "@/components/inference/Charts";
@@ -161,6 +163,7 @@ const BACKEND_LABEL: Record<string, string> = {
   sim: "模拟臂",
   fakebus: "假总线",
   real: "真机",
+  mujoco: "MuJoCo 仿真",
 };
 
 // ------------------------------------------------------------------ 大状态灯 + 三个大按钮
@@ -1451,6 +1454,9 @@ const HilLoop: React.FC = () => {
             />
           </div>
 
+          {isMujocoSession(status) && (
+            <SimScenePanel status={status} telemetry={telemetry} compact />
+          )}
           <div className="h-[22rem] rounded-lg border border-gray-800 overflow-hidden bg-gray-950">
             <DualArmViewer
               telemetry={telemetry as TelemetryM2 | null}

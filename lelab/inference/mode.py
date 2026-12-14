@@ -77,12 +77,33 @@ class PolicyMode(ControlMode):
         sess = self.session
         if sess is None:
             return None
-        target = sess.tick(ctx.follower_q)
+        try:
+            target = sess.tick(ctx.follower_q)
+        except Exception as e:
+            # 相机读不到画面（线松了、仿真渲染跟不上）：暂停并保持，别让整个控制循环报故障
+            ctx.pause_request = f"读取观测失败：{e}"
+            self._flush(ctx)
+            return None
         if sess.phase == "failed" and not self._failed_reported:
             self._failed_reported = True
             ctx.pause_request = f"推理失败：{sess.error}"
         self._flush(ctx)
         return target
+
+    def drive_info(self) -> tuple[str, str | None] | None:
+        return ("policy", self.model_label())
+
+    def model_label(self) -> str | None:
+        sess = self.session
+        settings = getattr(sess, "settings", None)
+        ckpt = str(getattr(settings, "checkpoint", "") or "")
+        if not ckpt:
+            return "演示模型" if sess is not None else None
+        parts = [p for p in ckpt.replace("\\", "/").split("/") if p]
+        if "pretrained_model" in parts:
+            i = parts.index("pretrained_model")
+            return "/".join(parts[max(0, i - 3) : i])
+        return parts[-1] if parts else None
 
     def background(self, ctx: ControlContext) -> None:
         """暂停时控制循环也会调用（见 process.py）：让加载进度、失败信息照常出现在遥测里。"""

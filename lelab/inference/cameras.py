@@ -110,8 +110,86 @@ class OpenCVCameraWrapper:
             logger.warning("相机 %s 断开出错：%s", self.spec.name, e)
 
 
+class MujocoCamera:
+    """MuJoCo 仿真里的相机（mujoco 档案）。相机名对场景里的相机：front / top / overview / wrist。
+
+    和真相机的 async_read 一样：后台线程按相机帧率渲染，read() 只拿最新一帧，不卡控制线程；
+    最新一帧超过 1.5 s 没更新就报错（让上层暂停，而不是拿旧画面推理）。
+    场景里没有这个名字的相机时用 front（并在日志里说一声），这样旧设置里的相机名也能跑。
+    """
+
+    # 比真相机宽一点：没有显卡的电脑上软件渲染一帧要 0.1–0.3 s
+    MAX_AGE_S = 1.5
+
+    def __init__(self, spec: CameraSpec):
+        self.spec = spec
+        self._last: np.ndarray | None = None
+        self._last_t = 0.0
+        self._error: str | None = None
+        self._stop = None
+        self._thread = None
+        self.camera = spec.name
+
+    def connect(self) -> None:
+        import threading
+
+        from ..sim.world import current_world
+
+        world = current_world()
+        if world is None:
+            raise RuntimeError("没有正在运行的 MuJoCo 仿真（档案的 backend 不是 mujoco？）")
+        try:
+            world.resolve_camera(self.spec.name)
+        except ValueError:
+            logger.warning("仿真场景里没有相机 %s，改用 front", self.spec.name)
+            self.camera = "front"
+        self._world = world
+        # 第一帧同步拿：渲染不了就在这里报错。也顺便按相机的分辨率建好渲染器
+        # （只有比连接时预热的 640x480 还大才会新建，新建会让控制循环卡零点几秒）
+        self._grab()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name=f"mujoco-cam-{self.spec.name}")
+        self._thread.start()
+
+    def _grab(self) -> None:
+        img = self._world.render(self.camera, self.spec.width, self.spec.height)
+        if img.shape[0] != self.spec.height or img.shape[1] != self.spec.width:
+            import cv2
+
+            img = cv2.resize(img, (self.spec.width, self.spec.height), interpolation=cv2.INTER_AREA)
+        self._last = img
+        self._last_t = time.monotonic()
+
+    def _loop(self) -> None:
+        period = 1.0 / max(1, self.spec.fps)
+        while not self._stop.is_set():
+            t0 = time.monotonic()
+            try:
+                self._grab()
+                self._error = None
+            except Exception as e:
+                self._error = str(e)
+            self._stop.wait(max(0.0, period - (time.monotonic() - t0)))
+
+    def set_joints(self, q: dict[str, float]) -> None:
+        pass  # 画面来自物理仿真本身
+
+    def read(self) -> np.ndarray:
+        if self._last is None or time.monotonic() - self._last_t > self.MAX_AGE_S:
+            raise RuntimeError(f"仿真相机 {self.spec.name} 没有新画面：{self._error or '渲染太慢'}")
+        return self._last
+
+    def disconnect(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+
 def make_camera(spec: CameraSpec, backend: str):
-    """模拟臂 / 假总线档案一律用模拟画面（即使设置里写了 opencv），真机档案按设置来。"""
+    """模拟臂 / 假总线档案一律用模拟画面（即使设置里写了 opencv）；mujoco 档案用仿真相机；真机按设置来。"""
+    if backend == "mujoco":
+        return MujocoCamera(spec)
     if spec.source == "sim" or backend in ("sim", "fakebus"):
         return SimCamera(spec)
     return OpenCVCameraWrapper(spec)

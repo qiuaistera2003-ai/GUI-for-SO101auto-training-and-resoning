@@ -57,8 +57,8 @@ def dagger_argv(profile: Profile) -> dict:
         "LeRobot 的数据集名必须以 rollout_ 开头；平台录的数据集放在 local/ 下，名字不受这个限制。",
         "平台多了：主臂对齐到从臂实测位置、没对齐不许开始纠正、下发前的安全守卫和浏览器心跳看门狗。",
     ]
-    if profile.backend == "sim":
-        notes.insert(0, "这是模拟臂档案：命令里的端口是占位符，只作对照。")
+    if profile.backend in ("sim", "mujoco"):
+        notes.insert(0, "这是模拟臂 / 仿真档案：命令里的端口是占位符，只作对照。")
     return {"argv": dagger_argv_for(profile, inf, hil), "notes": notes}
 
 

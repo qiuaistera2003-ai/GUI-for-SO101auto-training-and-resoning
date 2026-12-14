@@ -79,6 +79,12 @@ def equivalent_command(profile: Profile, mode: str) -> dict:
         )
     elif profile.backend == "fakebus":
         notes.insert(0, "当前是假总线档案：命令行没有假总线，下面是接真机时的等价命令。")
+    elif profile.backend == "mujoco":
+        notes.insert(
+            0,
+            "当前是 MuJoCo 仿真档案：LeRobot 命令行不能直接驱动这个仿真从臂，下面是换成真机后的等价命令；"
+            "不开平台看仿真场景可以用  python -m lelab.sim.view。",
+        )
     argv = out.get("argv")
     return {
         "mode": mode,

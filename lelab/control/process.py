@@ -101,7 +101,16 @@ class Controller:
         self.follower_q = self.hw.read_follower()
         self.leader_q = self.hw.read_leader()
         self.last_sent = dict(self.follower_q)
-        self._event("info", f"已连接（{'模拟臂' if self.profile.backend == 'sim' else '真机'}），进入保持")
+        # 服务器只在收到 ready 之后才开始发心跳：连接硬件（真机几秒、仿真加载场景约 1 s）的时间不算失联
+        self.last_server_hb = self.clock()
+        label = {"sim": "模拟臂", "fakebus": "假总线", "mujoco": "MuJoCo 仿真", "real": "真机"}.get(
+            self.profile.backend, self.profile.backend
+        )
+        if self.profile.backend == "mujoco" and self.hw.leader_is_real:
+            label += " + 真主臂"
+        self._event("info", f"已连接（{label}），进入保持")
+        if self.hw.render_error:
+            self._event("warn", f"仿真画面不可用（物理仿真照常）：{self.hw.render_error}")
 
     def shutdown(self) -> None:
         with contextlib.suppress(Exception):
@@ -150,12 +159,26 @@ class Controller:
         elif cmd == "leader_torque":
             self.do_leader_torque(bool(args.get("enabled")))
         elif cmd == "sim":
-            self.hw.sim_command(args.get("kind", ""), args)
-            if args.get("kind") == "leader_hand":
+            kind = args.get("kind", "")
+            res = self.hw.sim_command(kind, args)
+            if kind == "leader_hand":
                 n = len(args.get("goals") or [])
                 self._event("info", f"模拟人手：把主臂拉向 {n} 个目标" if n else "模拟人手：松手")
+            elif kind == "scene_reset":
+                where = (res or {}).get("cube")
+                self._event(
+                    "info",
+                    f"仿真场景重置：第 {res['episode']} 回合" + (f"，方块在 {where}" if where else ""),
+                )
+            elif kind == "place_cube":
+                self._event("info", f"仿真：方块放到 {(res or {}).get('cube')}")
             else:
-                self._event("warn", f"模拟故障注入：{args.get('kind')}")
+                self._event("warn", f"模拟故障注入：{kind}")
+            if res is not None:
+                return {**self.state.snapshot(), "sim": res}
+        elif cmd == "sim_frame":
+            # 正常运行时这条命令在 _reader 里就被分走了（不进控制线程，见 _offloop）；这里给同进程测试用
+            return sim_frame_result(self.hw, args)
         elif cmd == "shutdown":
             self.running = False
         elif cmd == "ping":
@@ -422,6 +445,8 @@ class Controller:
                 self.last_sent = self.hw.send_follower(res.action)
             except Exception as e:
                 self._event("error", f"下发失败：{e}")
+            else:
+                self._note_driver()
         else:
             self.last_guard = {"limit": [], "step": [], "rejected": None}
         lt = self.mode.leader_target(self.ctx)
@@ -442,6 +467,17 @@ class Controller:
                 self._event("error", f"主臂下发失败：{e}")
         else:
             self.leader_guard_flags = {"limit": [], "step": [], "rejected": None}
+
+    def _note_driver(self) -> None:
+        """仿真里记下这一帧是人还是策略在开从臂（泛化热力图用；只有 mujoco 后端有仿真世界）。"""
+        if getattr(self.hw, "world", None) is None:
+            return
+        try:
+            info = self.mode.drive_info()
+            if info is not None:
+                self.hw.note_driver(info[0], self.ctx.dt, info[1])
+        except Exception as e:  # pragma: no cover - 记录失败不影响控制
+            logger.debug("记录驾驶者失败：%s", e)
 
     def _telemetry(self, now: float) -> None:
         hz = self.profile.telemetry_hz
@@ -538,8 +574,62 @@ class Controller:
                     next_t = time.perf_counter()
 
 
-def _reader(ch: Channel, inbox: queue.Queue) -> None:
+def sim_frame_result(hw: Hardware, args: dict) -> dict:
+    """控制台的仿真画面：JPEG 用 base64 走 JSON 行（640x480 约 40–80 KB）。"""
+    import base64
+
+    jpg = hw.sim_frame(
+        str(args.get("camera", "overview")),
+        int(args.get("width", 640)),
+        int(args.get("height", 480)),
+        int(args.get("quality", 75)),
+        hide_cube=bool(args.get("hide_cube", False)),
+    )
+    return {"jpeg_b64": base64.b64encode(jpg).decode("ascii")}
+
+
+# 这些命令很慢（渲染）又不改控制状态：不进控制线程，免得拖慢 30 Hz 的控制循环
+OFFLOOP_CMDS = {"sim_frame"}
+
+
+class _Offloop:
+    """一个后台线程依次处理 OFFLOOP_CMDS；排队超过 2 条直接回"忙"（页面会跳过这一帧）。"""
+
+    def __init__(self, ch: Channel):
+        self.ch = ch
+        self.q: queue.Queue = queue.Queue(maxsize=2)
+        self.hw: Hardware | None = None
+        threading.Thread(target=self._run, daemon=True, name="control-offloop").start()
+
+    def submit(self, msg: dict) -> None:
+        try:
+            self.q.put_nowait(msg)
+        except queue.Full:
+            self.ch.send(
+                {"type": "ack", "id": msg.get("id"), "ok": False, "error": "仿真画面渲染忙，跳过这一帧"}
+            )
+
+    def _run(self) -> None:
+        while True:
+            msg = self.q.get()
+            cid = msg.get("id")
+            try:
+                if self.hw is None:
+                    raise HardwareError("还没有连接")
+                result = sim_frame_result(self.hw, msg.get("args") or {})
+                self.ch.send({"type": "ack", "id": cid, "ok": True, "error": None, "result": result})
+            except (HardwareError, ValueError, KeyError) as e:
+                self.ch.send({"type": "ack", "id": cid, "ok": False, "error": str(e).strip("'\"")})
+            except Exception as e:  # pragma: no cover - 防御
+                logger.exception("仿真画面出错")
+                self.ch.send({"type": "ack", "id": cid, "ok": False, "error": f"{type(e).__name__}: {e}"})
+
+
+def _reader(ch: Channel, inbox: queue.Queue, offloop: _Offloop | None = None) -> None:
     for msg in ch:
+        if offloop is not None and msg.get("type") == "cmd" and msg.get("cmd") in OFFLOOP_CMDS:
+            offloop.submit(msg)
+            continue
         inbox.put(msg)
     inbox.put({"type": "channel_closed"})
 
@@ -559,7 +649,8 @@ def main(argv: list[str] | None = None) -> int:
     ch.send({"type": "hello", "token": a.token, "pid": os.getpid(), "v": PROTOCOL_VERSION})
 
     inbox: queue.Queue = queue.Queue()
-    threading.Thread(target=_reader, args=(ch, inbox), daemon=True, name="control-reader").start()
+    offloop = _Offloop(ch)
+    threading.Thread(target=_reader, args=(ch, inbox, offloop), daemon=True, name="control-reader").start()
 
     try:
         init = inbox.get(timeout=15)
@@ -573,6 +664,7 @@ def main(argv: list[str] | None = None) -> int:
         profile = Profile.model_validate(init["profile"])
         ctl = Controller(profile, ch.send)
         ctl.connect()
+        offloop.hw = ctl.hw
     except Exception as e:
         ch.send({"type": "fatal", "error": str(e)})
         logger.error("连接失败：%s", e)

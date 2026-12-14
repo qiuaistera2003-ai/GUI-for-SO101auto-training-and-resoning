@@ -33,7 +33,9 @@ flowchart LR
 [M1 平台骨架](PLATFORM_M1.md)（控制台、急停、看门狗、启动方式）·
 [M2 主从臂分别操控 + 双臂三维](PLATFORM_M2.md) ·
 [M3 推理中心（本机 / 云端、RTC）](PLATFORM_M3.md) ·
-[M4 接管续训闭环（DAgger）](PLATFORM_M4.md)。
+[M4 接管续训闭环（DAgger）](PLATFORM_M4.md) ·
+[MuJoCo 仿真](PLATFORM_SIM.md) ·
+[泛化热力图 / 物体位置分析](PLATFORM_GENMAP.md)。
 Windows 上怎么启动（不往现有环境装东西）见 PLATFORM_M1.md 第 1 节。
 
 ---

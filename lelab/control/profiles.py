@@ -63,13 +63,22 @@ class SafetySettings(BaseModel):
 
 
 class SimSettings(BaseModel):
+    # 模拟主臂（sim 后端；mujoco 后端没填主臂端口时）在没人拉的时候按脚本自己动
     leader_script: bool = True
+    # ---- 下面只给 mujoco 后端用（lelab/sim/）----
+    # 场景：cube_pick（抓方块放进目标区）/ empty（空桌面）
+    scene: str = "cube_pick"
+    # 重置时方块位置随机（False = 每次放在出生区中心）
+    randomize: bool = True
+    # 随机种子（None = 每次连接都不一样；填数字 = 每次连接后的方块位置序列一样，方便对比）
+    seed: int | None = None
 
 
 class Profile(BaseModel):
     name: str
-    # sim：纯模拟臂；fakebus：真 LeRobot 类 + 假总线（检查真机代码路径）；real：真机
-    backend: Literal["sim", "fakebus", "real"] = "sim"
+    # sim：纯模拟臂；fakebus：真 LeRobot 类 + 假总线（检查真机代码路径）；real：真机；
+    # mujoco：从臂在 MuJoCo 物理仿真里（可选依赖 mujoco，见 lelab/sim/）
+    backend: Literal["sim", "fakebus", "real", "mujoco"] = "sim"
     description: str = ""
     follower: ArmSettings = Field(default_factory=ArmSettings)
     # None = 只有从臂（推理时可以不接主臂）
@@ -121,6 +130,18 @@ def default_fakebus_profile() -> Profile:
     )
 
 
+def default_mujoco_profile() -> Profile:
+    return Profile(
+        name="mujoco-cube",
+        backend="mujoco",
+        description="MuJoCo 物理仿真：桌上有方块和相机，遥操作 / 推理 / 接管都能在仿真里测（需要 pip install mujoco）",
+        follower=ArmSettings(calibration="mujoco_follower"),
+        # 主臂端口留空 = 模拟主臂；填上真主臂的端口和标定 = 用真主臂遥操作仿真里的从臂
+        leader=ArmSettings(calibration="sim_leader"),
+        sim=SimSettings(scene="cube_pick"),
+    )
+
+
 def _path(name: str) -> Path:
     if not _NAME_RE.match(name):
         raise ValueError(f"非法档案名 {name!r}")
@@ -129,7 +150,12 @@ def _path(name: str) -> Path:
 
 def ensure_defaults() -> None:
     profiles_dir().mkdir(parents=True, exist_ok=True)
-    for make in (default_sim_profile, default_fakebus_profile, default_real_profile_template):
+    for make in (
+        default_sim_profile,
+        default_fakebus_profile,
+        default_real_profile_template,
+        default_mujoco_profile,
+    ):
         prof = make()
         if not _path(prof.name).exists():
             save_profile(prof)
