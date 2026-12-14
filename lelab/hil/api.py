@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -290,6 +291,10 @@ class TrainBody(BaseModel):
     num_workers: int = Field(2, ge=0, le=32)
     device: str | None = None
     lr: float | None = None
+    # local：本机；cloud：这个档案推理中心「云端」那台机器（SSH）
+    where: Literal["local", "cloud"] = "local"
+    # 云端微调训练完是否自动取回最后一个检查点；不填 = 推理位置是云端就不取回，否则取回
+    fetch_final: bool | None = None
 
 
 @router.post("/hil/train")
@@ -306,10 +311,12 @@ def train(body: TrainBody) -> dict:
             num_workers=body.num_workers,
             device=body.device,
             lr=body.lr,
+            where=body.where,
+            fetch_final=body.fetch_final,
         )
     except JobAlreadyRunningError as e:
         raise HTTPException(409, f"已经有训练任务在跑：{e}") from e
-    except ValueError as e:
+    except (ValueError, RuntimeError) as e:
         _err(e)
 
 

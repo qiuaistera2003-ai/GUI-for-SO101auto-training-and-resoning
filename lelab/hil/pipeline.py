@@ -5,7 +5,10 @@
   在后台线程里做，页面轮询进度。
 - 微调：交给 LeLab 原有的训练任务系统（jobs.py：本机子进程、实时日志和 loss 曲线、自动存检查点），
   只是多了 --policy.path=<当前模型>，从当前模型继续训，而不是从头训。
-- 部署：把推理设置里的模型换成微调出来的检查点，开新一轮。
+  微调可以选「在云端」：用这个档案推理中心「云端」里的 SSH 设置，把合并好的数据集和当前模型传上去，
+  在云端跑同一条 lerobot-train（runners/ssh_cloud.py）。
+- 部署：把推理设置里的模型换成微调出来的检查点，开新一轮。推理位置是云端、而且微调也在同一台云端机器上跑的，
+  直接用云端的检查点路径，不用取回。
 每一步都记进闭环文件（store.loop），页面据此画"数据和模型的版本关系图"。
 """
 
@@ -251,10 +254,11 @@ def build_finetune_request(
     num_workers: int,
     device: str | None,
     lr: float | None,
+    policy_type: str | None = None,
 ):
     from ..train import TrainingRequest
 
-    ptype = checkpoint_type(checkpoint) or "model"
+    ptype = policy_type or checkpoint_type(checkpoint) or "model"
     is_demo = ptype == "lelab_demo"
     return TrainingRequest(
         dataset_repo_id=dataset_repo_id,
@@ -283,8 +287,12 @@ def start_finetune(
     num_workers: int,
     device: str | None,
     lr: float | None,
+    where: str = "local",
+    fetch_final: bool | None = None,
 ) -> dict:
-    from ..jobs import job_registry
+    """where="local"：本机训练任务；where="cloud"：在这个档案推理中心「云端」那台机器上训练（SSH）。
+    fetch_final=None 时：推理位置是云端就不取回（云端推理直接用），否则训练完自动取回最后一个检查点。"""
+    from ..jobs import JobTarget, job_registry
 
     loop = store.load_loop(profile)
     rnd = next((r for r in loop["rounds"] if r["index"] == round_index), None)
@@ -293,8 +301,32 @@ def start_finetune(
     merged = rnd.get("merged")
     if not merged:
         raise ValueError("这一轮还没合并数据集：先点「合并」")
-    if not checkpoint_type(rnd["checkpoint"]):
-        raise ValueError(f"当前模型不是本机检查点目录（{rnd['checkpoint']}），不能在本机微调")
+    target = None
+    ptype = checkpoint_type(rnd["checkpoint"])
+    if where == "cloud":
+        from ..control import profiles as _profiles
+        from ..inference.settings import load_settings
+
+        prof = _profiles.load_profile(profile)
+        inf = load_settings(prof.name, prof.backend, prof.extensions)
+        if not inf.ssh.host.strip():
+            raise ValueError("还没填云端：先在推理中心「云端」里填 SSH 主机、激活命令和工作目录")
+        if ptype is None:
+            # 当前模型不是本机目录：多半是云端推理用的云端路径，去云端读它的类型
+            from ..runners.ssh_cloud import remote_policy_type
+
+            ptype = remote_policy_type(inf.ssh, rnd["checkpoint"])
+            if ptype is None:
+                raise ValueError(f"本机和云端都读不到当前模型的 config.json：{rnd['checkpoint']}")
+        target = JobTarget(
+            runner="ssh_cloud",
+            ssh=inf.ssh,
+            fetch_final=(inf.location != "cloud") if fetch_final is None else fetch_final,
+        )
+    elif not ptype:
+        raise ValueError(
+            f"当前模型不是本机检查点目录（{rnd['checkpoint']}），不能在本机微调；可以选「在云端微调」"
+        )
     req = build_finetune_request(
         checkpoint=rnd["checkpoint"],
         dataset_repo_id=merged["repo_id"],
@@ -304,9 +336,12 @@ def start_finetune(
         num_workers=num_workers,
         device=device,
         lr=lr,
+        policy_type=ptype,
     )
-    record = job_registry.start(req, None)
+    record = job_registry.start(req, target)
     rnd["train"] = {
+        "where": where,
+        "host": target.ssh.host if target else None,
         "job_id": record.id,
         "steps": steps,
         "batch_size": batch_size,
@@ -327,6 +362,8 @@ def train_status(job_id: str) -> dict:
         ckpts = [c.model_dump() for c in job_registry.list_checkpoints(job_id)]
     return {
         "job_id": job_id,
+        "runner": getattr(rec, "runner", None),
+        "host": rec.ssh.host if getattr(rec, "ssh", None) else None,
         "state": str(getattr(rec, "state", "")),
         "metrics": rec.metrics.model_dump() if getattr(rec, "metrics", None) else None,
         "checkpoints": ckpts,
@@ -345,6 +382,8 @@ def deploy(profile_name: str, round_index: int, checkpoint: str | None = None) -
     rnd = next((r for r in loop["rounds"] if r["index"] == round_index), None)
     if rnd is None:
         raise ValueError(f"没有第 {round_index} 轮")
+    s = load_settings(prof.name, prof.backend, prof.extensions)
+    on_cloud = False  # 部署的是云端路径（推理位置是云端，模型就在那台机器上）
     if checkpoint is None:
         tr = rnd.get("train") or {}
         if not tr.get("job_id"):
@@ -352,10 +391,26 @@ def deploy(profile_name: str, round_index: int, checkpoint: str | None = None) -
         st = train_status(tr["job_id"])
         if not st["checkpoints"]:
             raise ValueError("微调还没存出检查点（训练还在跑或失败了）")
-        checkpoint = st["checkpoints"][-1]["ref"]
-    if not (Path(checkpoint).expanduser() / "config.json").is_file():
+        last = st["checkpoints"][-1]
+        if last.get("remote_path") and s.location == "cloud":
+            from ..jobs import job_registry
+            from ..runners.ssh_cloud import same_machine
+
+            if not same_machine(job_registry.get(tr["job_id"]).ssh, s.ssh):
+                raise ValueError(
+                    "微调用的云端机器和推理中心「云端」填的不是同一台：先在训练页把检查点「取回本机」，"
+                    "或把推理中心的云端改成训练那台"
+                )
+            checkpoint = last["remote_path"]
+            on_cloud = True
+        elif last.get("source") == "ssh":
+            raise ValueError("微调出来的检查点还在云端：推理位置是本机时，先在训练页点「取回本机」再部署")
+        else:
+            checkpoint = last["ref"]
+    elif s.location == "cloud" and not Path(checkpoint).expanduser().exists():
+        on_cloud = True  # 手动给的云端路径
+    if not on_cloud and not (Path(checkpoint).expanduser() / "config.json").is_file():
         raise ValueError(f"不是检查点目录：{checkpoint}")
-    s = load_settings(prof.name, prof.backend, prof.extensions)
     old = s.checkpoint
     s.checkpoint = str(checkpoint)
     if s.is_remote:
@@ -367,6 +422,7 @@ def deploy(profile_name: str, round_index: int, checkpoint: str | None = None) -
     store.save_loop(profile_name, loop)
     return {
         "checkpoint": str(checkpoint),
+        "on_cloud": on_cloud,
         "previous": old,
         "remote": s.is_remote,
         "round": len(loop["rounds"]),

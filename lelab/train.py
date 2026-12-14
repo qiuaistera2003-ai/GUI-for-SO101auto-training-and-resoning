@@ -161,7 +161,14 @@ def build_training_command(
     # LeRobot defaults push_to_hub=True and demands --policy.repo_id when so.
     # submit_to_hf also resets policy.device so the pod picks its own device.
     is_cloud = job_target is not None and job_target.runner == "hf_cloud"
-    device = None if is_cloud else request.policy_device or auto_select_torch_device().type
+    # 云端（SSH）：命令在云端机器上跑，本机的设备探测不算数；没指定就按租卡的常见情况用 cuda
+    is_ssh = job_target is not None and job_target.runner == "ssh_cloud"
+    if is_cloud:
+        device = None
+    elif is_ssh:
+        device = request.policy_device or "cuda"
+    else:
+        device = request.policy_device or auto_select_torch_device().type
     if not is_cloud:
         cmd.extend(["--policy.device", device])
         cmd.extend(["--policy.push_to_hub", "true" if request.policy_push_to_hub else "false"])

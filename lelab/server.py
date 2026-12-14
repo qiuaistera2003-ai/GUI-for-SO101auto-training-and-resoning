@@ -50,6 +50,7 @@ from .genmap.api import router as genmap_router
 from .hil.api import router as hil_router
 from .inference import servers as inference_servers
 from .inference.api import router as inference_router
+from .inference.settings import SSHSettings
 from .jobs import (
     JobAlreadyRunningError,
     JobNotFoundError,
@@ -883,6 +884,41 @@ def stop_job(job_id: str):
         raise HTTPException(status_code=404, detail=f"Job {job_id!r} not found") from exc
     except JobNotRunningError as exc:
         raise HTTPException(status_code=409, detail=f"Job {job_id!r} is not running") from exc
+
+
+@app.post("/jobs/{job_id}/checkpoints/{step}/fetch")
+def fetch_job_checkpoint(job_id: str, step: int):
+    """云端（SSH）训练：把一个检查点取回本机（后台进行，进度见 /jobs/{id}/checkpoints 的 fetch_*）。"""
+    try:
+        return job_registry.fetch_checkpoint(job_id, step, wait=False)
+    except JobNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"Job {job_id!r} not found") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/jobs/runners/ssh")
+def get_ssh_runner_presets():
+    """云端（SSH）训练可选的目标机：推理中心各档案填过的 SSH 设置，加上次训练用的那一套。"""
+    from lelab.runners.ssh_cloud import load_last_ssh, ssh_presets
+
+    last = load_last_ssh()
+    return {"presets": ssh_presets(), "last": last.model_dump(mode="json") if last else None}
+
+
+@app.post("/jobs/runners/ssh/check")
+def check_ssh_runner(body: SSHSettings):
+    """测一次目标机：能不能登录、GPU、激活命令之后有没有 lerobot、工作目录剩余空间。"""
+    from lelab.runners.ssh_cloud import check_target
+
+    if not body.host.strip():
+        raise HTTPException(status_code=400, detail="还没填主机地址")
+    try:
+        return check_target(body)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/jobs/{job_id}", status_code=204)

@@ -70,6 +70,7 @@ _inference_meta: dict[str, Any] = {}
 _state_lock = threading.Lock()
 _HUB_REF_RE = re.compile(r"^(?P<repo>[^@]+)@checkpoints/(?P<step_dir>\d+)$")
 _HUB_ROOT_REF_RE = re.compile(r"^(?P<repo>[^@]+)@root$")
+_SSH_REF_RE = re.compile(r"^ssh:(?P<job>[^@]+)@(?P<step_dir>\d+)$")
 # lerobot prints this once per run, the moment its main control loop is
 # about to take over from the setup phase. We watch stdout for it so the
 # UI can present a "rollout time" separate from the multi-second policy
@@ -125,6 +126,12 @@ def _resolve_policy_path(policy_ref: str) -> str:
     snapshot_download and its root is returned directly."""
     if Path(policy_ref).is_dir():
         return policy_ref
+    m = _SSH_REF_RE.match(policy_ref)
+    if m:
+        # 云端（SSH）训练的检查点还在云端：先取回本机（几百 MB 的小模型要一会儿）
+        from .jobs import job_registry
+
+        return job_registry.fetch_checkpoint(m.group("job"), int(m.group("step_dir")), wait=True)["ref"]
     from huggingface_hub import snapshot_download
 
     m = _HUB_REF_RE.match(policy_ref)
