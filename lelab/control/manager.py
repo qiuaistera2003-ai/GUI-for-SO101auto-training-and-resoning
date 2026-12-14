@@ -467,6 +467,10 @@ class SessionManager:
         self._send_cmd(cmd, args or {})
         return self.status()
 
+    def request(self, cmd: str, args: dict | None = None, timeout_s: float = 2.0) -> dict:
+        """和 command 一样，但返回控制进程的结果（例如仿真画面），不是会话状态。"""
+        return self._send_cmd(cmd, args or {}, timeout_s=timeout_s)
+
     def estop(self, reason: str = "user") -> dict:
         """永远不抛错：能停的都停。"""
         t0 = time.monotonic()

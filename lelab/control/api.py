@@ -258,3 +258,14 @@ async def platform_ws(websocket: WebSocket) -> None:
     finally:
         recv_task.cancel()
         session_manager.drop_operator(client_id)
+
+
+# M2：主从臂分别操控的接口挂在同一个 router 上（server.py 不用改）
+from .api_m2 import router as _m2_router  # noqa: E402
+
+router.routes.extend(_m2_router.routes)
+
+# MuJoCo 仿真：/platform/sim/*（场景重置、仿真画面）
+from .api_sim import router as _sim_router  # noqa: E402
+
+router.routes.extend(_sim_router.routes)

@@ -28,6 +28,19 @@ dev = [
     "ruff>=0.6",
     "pre-commit>=3.0",
 ]
+# MuJoCo 物理仿真后端（档案 backend = "mujoco"，见 PLATFORM_SIM.md）。不装也能用平台的其它功能
+sim = [
+    "mujoco>=3.3",
+]
+# 一键安装脚本（install.sh / install.bat）装的就是这一组：仿真 + 推理中心「本机服务 / 云端」要的远程推理客户端 + SmolVLA
+full = [
+    "mujoco>=3.3",
+    "lerobot[core_scripts,feetech,training,remote,smolvla] @ git+https://github.com/huggingface/lerobot.git@v0.7.0",
+]
+# 逆运动学（placo）：控制台「末端点动」要用。有的平台没有现成安装包，所以单独一组，装不上不影响其它功能
+kinematics = [
+    "lerobot[kinematics] @ git+https://github.com/huggingface/lerobot.git@v0.7.0",
+]
 test = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
@@ -47,6 +60,7 @@ include = ["lelab*", "frontend"]
 
 [tool.setuptools.package-data]
 frontend = ["dist/**/*"]
+lelab = ["sim/assets/*.xml", "sim/assets/*.md", "sim/assets/LICENSE-*", "sim/assets/meshes/*.stl"]
 
 [tool.ruff]
 target-version = "py312"

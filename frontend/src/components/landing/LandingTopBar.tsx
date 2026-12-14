@@ -2,7 +2,7 @@ import React from "react";
 import HfAuthChip from "./HfAuthChip";
 import TourLauncher from "@/components/onboarding/TourLauncher";
 import { Link } from "react-router-dom";
-import { Gauge } from "lucide-react";
+import { Cpu, Gauge, Hand, Map as MapIcon } from "lucide-react";
 
 const LandingTopBar: React.FC = () => {
   return (
@@ -25,6 +25,27 @@ const LandingTopBar: React.FC = () => {
             data-testid="console-link"
           >
             <Gauge className="h-4 w-4" /> 控制台
+          </Link>
+          <Link
+            to="/inference-center"
+            className="flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1 text-sm font-medium text-white hover:bg-emerald-600"
+            data-testid="inference-center-link"
+          >
+            <Cpu className="h-4 w-4" /> 推理中心
+          </Link>
+          <Link
+            to="/hil"
+            className="flex items-center gap-1 rounded-md bg-red-700 px-3 py-1 text-sm font-medium text-white hover:bg-red-600"
+            data-testid="hil-link"
+          >
+            <Hand className="h-4 w-4" /> 接管续训
+          </Link>
+          <Link
+            to="/genmap"
+            className="flex items-center gap-1 rounded-md bg-indigo-700 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-600"
+            data-testid="genmap-link"
+          >
+            <MapIcon className="h-4 w-4" /> 泛化热力图
           </Link>
           <TourLauncher variant="inline" />
           <HfAuthChip />

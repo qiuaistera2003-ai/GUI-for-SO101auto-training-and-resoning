@@ -13,7 +13,11 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
-import { platformApi, type Profile } from "@/lib/platformApi";
+import {
+  platformApi,
+  type Profile,
+  type SimSceneInfo,
+} from "@/lib/platformApi";
 
 // macOS 的 /dev/tty* 有上百个，只列出像 USB 串口的
 const looksLikeArmPort = (p: string) => /usb|ACM|COM\d/i.test(p);
@@ -38,6 +42,8 @@ const ProfileEditor: React.FC<Props> = ({
   const [ports, setPorts] = useState<string[]>([]);
   const [followerCals, setFollowerCals] = useState<string[]>([]);
   const [leaderCals, setLeaderCals] = useState<string[]>([]);
+  const [scenes, setScenes] = useState<SimSceneInfo[]>([]);
+  const [mujocoMissing, setMujocoMissing] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -51,6 +57,13 @@ const ProfileEditor: React.FC<Props> = ({
       .then((d) => {
         setFollowerCals(d.follower_configs ?? []);
         setLeaderCals(d.leader_configs ?? []);
+      })
+      .catch(() => {});
+    platformApi
+      .simInfo(baseUrl, fetchWithHeaders)
+      .then((d) => {
+        setScenes(d.scenes);
+        setMujocoMissing(!d.mujoco);
       })
       .catch(() => {});
   }, [open, profile, baseUrl, fetchWithHeaders]);
@@ -85,6 +98,7 @@ const ProfileEditor: React.FC<Props> = ({
 
   const field = "bg-gray-800 border-gray-700 text-white h-8 text-sm";
   const isReal = draft.backend === "real";
+  const isMujoco = draft.backend === "mujoco";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -131,13 +145,63 @@ const ProfileEditor: React.FC<Props> = ({
             <option value="sim">模拟臂</option>
             <option value="fakebus">假总线（真 LeRobot 类）</option>
             <option value="real">真机</option>
+            <option value="mujoco">
+              MuJoCo 仿真（需要 pip install mujoco）
+            </option>
           </select>
+          {isMujoco && (
+            <>
+              <Label>仿真场景</Label>
+              <select
+                className={`${field} rounded-md px-2`}
+                value={draft.sim.scene ?? "cube_pick"}
+                onChange={(e) => set((p) => (p.sim.scene = e.target.value))}
+                data-testid="sim-scene-select"
+              >
+                {(scenes.length
+                  ? scenes
+                  : [{ name: "cube_pick", title: "抓方块放进目标区" }]
+                ).map((sc) => (
+                  <option key={sc.name} value={sc.name}>
+                    {sc.title}
+                  </option>
+                ))}
+              </select>
+              <Label>方块随机放</Label>
+              <Switch
+                checked={draft.sim.randomize ?? true}
+                onCheckedChange={(v) => set((p) => (p.sim.randomize = v))}
+              />
+              <Label>随机种子</Label>
+              <Input
+                className={field}
+                type="number"
+                placeholder="留空 = 每次不一样"
+                value={draft.sim.seed ?? ""}
+                onChange={(e) =>
+                  set(
+                    (p) =>
+                      (p.sim.seed =
+                        e.target.value === "" ? null : Number(e.target.value)),
+                  )
+                }
+              />
+              {mujocoMissing && (
+                <p className="col-span-2 text-xs text-yellow-300">
+                  后端还没装 mujoco：在跑平台的环境里执行 pip install mujoco（约
+                  10 MB，不需要显卡），然后重启平台。
+                </p>
+              )}
+            </>
+          )}
 
           <Label>从臂端口</Label>
           <Input
             className={field}
             list="arm-ports"
-            placeholder={isReal ? "/dev/tty.usbmodem…" : "（模拟臂不用填）"}
+            placeholder={
+              isReal ? "/dev/tty.usbmodem…" : "（模拟臂 / 仿真不用填）"
+            }
             value={draft.follower.port}
             onChange={(e) => set((p) => (p.follower.port = e.target.value))}
           />
@@ -165,6 +229,11 @@ const ProfileEditor: React.FC<Props> = ({
               <Input
                 className={field}
                 list="arm-ports"
+                placeholder={
+                  isMujoco
+                    ? "留空 = 模拟主臂；填真主臂端口 = 用真主臂遥操作仿真"
+                    : undefined
+                }
                 value={draft.leader.port}
                 onChange={(e) =>
                   set((p) => p.leader && (p.leader.port = e.target.value))

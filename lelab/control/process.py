@@ -28,6 +28,7 @@ import time
 from collections import deque
 
 from .hardware import Hardware, HardwareError
+from .kinematics import ee_position
 from .modes import ControlContext, ControlMode, HoldMode, get_mode
 from .profiles import Profile
 from .protocol import PROTOCOL_VERSION, Channel
@@ -62,6 +63,12 @@ class Controller:
         self.clock = clock
         self.state = ControlState()
         self.guard = SafetyGuard(SafetyConfig.from_dict(profile.safety.model_dump()))
+        # M2：主臂也有守卫。主臂减速比低、保持力小，每帧限速取从臂的 2/3
+        leader_cfg = SafetyConfig.from_dict(profile.safety.model_dump())
+        leader_cfg.max_step = {k: v * 2.0 / 3.0 for k, v in leader_cfg.max_step.items()}
+        self.leader_guard = SafetyGuard(leader_cfg)
+        self.leader_last_sent: dict[str, float] | None = None
+        self.leader_guard_flags: dict = {"limit": [], "step": [], "rejected": None}
         self.hw = Hardware(profile)
         self.mode: ControlMode = HoldMode()
         self.pending_mode_args: dict | None = None
@@ -94,7 +101,16 @@ class Controller:
         self.follower_q = self.hw.read_follower()
         self.leader_q = self.hw.read_leader()
         self.last_sent = dict(self.follower_q)
-        self._event("info", f"已连接（{'模拟臂' if self.profile.backend == 'sim' else '真机'}），进入保持")
+        # 服务器只在收到 ready 之后才开始发心跳：连接硬件（真机几秒、仿真加载场景约 1 s）的时间不算失联
+        self.last_server_hb = self.clock()
+        label = {"sim": "模拟臂", "fakebus": "假总线", "mujoco": "MuJoCo 仿真", "real": "真机"}.get(
+            self.profile.backend, self.profile.backend
+        )
+        if self.profile.backend == "mujoco" and self.hw.leader_is_real:
+            label += " + 真主臂"
+        self._event("info", f"已连接（{label}），进入保持")
+        if self.hw.render_error:
+            self._event("warn", f"仿真画面不可用（物理仿真照常）：{self.hw.render_error}")
 
     def shutdown(self) -> None:
         with contextlib.suppress(Exception):
@@ -138,9 +154,31 @@ class Controller:
             self.do_resume()
         elif cmd == "set_mode":
             self.do_set_mode(args.get("mode", ""), args.get("args") or {})
+        elif cmd == "mode_cmd":
+            return self.do_mode_cmd(args)
+        elif cmd == "leader_torque":
+            self.do_leader_torque(bool(args.get("enabled")))
         elif cmd == "sim":
-            self.hw.sim_command(args.get("kind", ""), args)
-            self._event("warn", f"模拟故障注入：{args.get('kind')}")
+            kind = args.get("kind", "")
+            res = self.hw.sim_command(kind, args)
+            if kind == "leader_hand":
+                n = len(args.get("goals") or [])
+                self._event("info", f"模拟人手：把主臂拉向 {n} 个目标" if n else "模拟人手：松手")
+            elif kind == "scene_reset":
+                where = (res or {}).get("cube")
+                self._event(
+                    "info",
+                    f"仿真场景重置：第 {res['episode']} 回合" + (f"，方块在 {where}" if where else ""),
+                )
+            elif kind == "place_cube":
+                self._event("info", f"仿真：方块放到 {(res or {}).get('cube')}")
+            else:
+                self._event("warn", f"模拟故障注入：{kind}")
+            if res is not None:
+                return {**self.state.snapshot(), "sim": res}
+        elif cmd == "sim_frame":
+            # 正常运行时这条命令在 _reader 里就被分走了（不进控制线程，见 _offloop）；这里给同进程测试用
+            return sim_frame_result(self.hw, args)
         elif cmd == "shutdown":
             self.running = False
         elif cmd == "ping":
@@ -167,12 +205,15 @@ class Controller:
         if self.leader_torque_on and self.leader_q:
             with contextlib.suppress(Exception):
                 self.hw.send_leader(dict(self.leader_q))
+                self.leader_last_sent = dict(self.leader_q)
 
     def do_estop(self, reason: str) -> None:
         if not self.state.estop(reason):
             return
+        self.ctx.estop_reason = reason
         with contextlib.suppress(Exception):
             self.mode.on_exit(self.ctx)
+        self.ctx.estop_reason = None
         self.mode = HoldMode()
         if self.profile.safety.estop_action == "torque_off":
             try:
@@ -199,6 +240,7 @@ class Controller:
         if self.state.pause(reason):
             with contextlib.suppress(Exception):
                 self.mode.on_pause(self.ctx)
+            self._apply_ctx_requests()
             self._hold_here()
             label = {
                 PauseReason.USER: "已暂停",
@@ -222,7 +264,9 @@ class Controller:
             self._activate(cls, self.pending_mode_args or {})
         else:
             with contextlib.suppress(Exception):
+                self._refresh_ctx(self.clock(), 0.0)
                 self.mode.on_resume(self.ctx)
+            self._apply_ctx_requests()
         self.pending_mode_args = None
         self._event("info", f"继续：{cls.label or cls.name}")
 
@@ -232,6 +276,8 @@ class Controller:
             raise TransitionError("这个模式需要主臂，但档案里没有主臂")
         if self.state.phase == Phase.ACTIVE and cls.requires_operator and not self._operator_ok():
             raise TransitionError("没有检测到控制台页面的心跳，不能进入会动的模式")
+        if self.state.phase != Phase.ESTOP:
+            cls.check(args, self.ctx)  # 参数不对时状态机不变
         self.state.set_mode(name)  # ESTOP 时这里会抛错
         if self.state.phase == Phase.PAUSED:
             self.pending_mode_args = args
@@ -240,9 +286,62 @@ class Controller:
         self._activate(cls, args)
         self._event("info", f"模式：{cls.label or name}")
 
+    def do_mode_cmd(self, args: dict):
+        """M2：模式运行中的按钮 / 滑块。只在 ACTIVE 时接受，并核对是发给当前模式的。"""
+        expect = args.get("mode")
+        if self.state.phase == Phase.ESTOP:
+            raise TransitionError("急停中，先解除急停")
+        if self.state.phase == Phase.PAUSED:
+            raise TransitionError("暂停中，先点继续")
+        if expect and expect != self.state.mode:
+            raise TransitionError(f"当前模式是「{self.mode.label or self.state.mode}」，不是 {expect}")
+        if self.mode.requires_operator and not self._operator_ok():
+            raise TransitionError("没有检测到控制台页面的心跳")
+        self._refresh_ctx(self.clock(), 0.0)
+        result = self.mode.command(str(args.get("name", "")), args.get("args") or {}, self.ctx)
+        self._apply_ctx_requests()
+        self._flush_ctx_events()
+        return {"state": self.state.snapshot(), "result": result}
+
+    def do_leader_torque(self, enabled: bool) -> None:
+        """M2：手动切主臂力矩（例如"冻结"之后想用手拉主臂）。只在不驱动主臂的模式下允许。"""
+        if self.hw.leader is None:
+            raise TransitionError("档案没有主臂")
+        if type(self.mode).manages_leader_torque:
+            raise TransitionError(f"「{self.mode.label}」按阶段自动管主臂力矩，不能手动切")
+        if (
+            self.state.phase == Phase.ACTIVE
+            and type(self.mode).leader_torque is not None
+            and (type(self.mode).leader_torque != enabled)
+        ):
+            raise TransitionError(f"「{self.mode.label}」模式固定了主臂力矩，先切到“保持”")
+        self.hw.set_leader_torque(enabled)
+        self.leader_torque_on = enabled
+        self.leader_last_sent = dict(self.leader_q) if (enabled and self.leader_q) else None
+        self._event("info", "主臂已上力矩（保持当前位置）" if enabled else "主臂已卸力（可以用手拉）")
+
+    def _apply_ctx_requests(self) -> None:
+        """M4：执行模式提出的主臂力矩切换。"""
+        req = self.ctx.leader_torque_request
+        if req is None:
+            return
+        self.ctx.leader_torque_request = None
+        if self.hw.leader is None or req == self.leader_torque_on:
+            return
+        try:
+            self.hw.set_leader_torque(req)
+            self.leader_torque_on = req
+            # 上力矩那一刻的实测位置作为主臂守卫的参考点（hardware 先把目标写成当前位置再上力矩）
+            self.leader_last_sent = dict(self.leader_q) if (req and self.leader_q) else None
+            self.ctx.leader_torque_on = req
+            self.ctx.leader_last_sent = self.leader_last_sent
+        except Exception as e:
+            self._event("error", f"主臂力矩切换失败：{e}")
+
     def _activate(self, cls: type[ControlMode], args: dict) -> None:
         with contextlib.suppress(Exception):
             self.mode.on_exit(self.ctx)
+        self.ctx.leader_torque_request = None  # 旧模式留下的请求不带进新模式
         self.mode = cls(args)
         if cls.leader_torque is not None and self.hw.leader is not None:
             try:
@@ -250,8 +349,11 @@ class Controller:
                 self.leader_torque_on = cls.leader_torque
             except Exception as e:
                 self._event("error", f"主臂力矩切换失败：{e}")
+            # 主臂守卫的参考点：上力矩那一刻的实测位置（hardware 也是先把目标写成当前位置再上力矩）
+            self.leader_last_sent = dict(self.leader_q) if self.leader_q else None
         self._refresh_ctx(self.clock(), 0.0)
         self.mode.on_enter(self.ctx)
+        self._apply_ctx_requests()
         self._flush_ctx_events()
 
     # ------------------------------------------------------------ 每帧
@@ -260,6 +362,8 @@ class Controller:
         c.follower_q = self.follower_q
         c.leader_q = self.leader_q
         c.last_sent = self.last_sent
+        c.leader_last_sent = self.leader_last_sent
+        c.leader_torque_on = self.leader_torque_on
         c.now = now
         c.dt = dt
         c.tick = self.tick_n
@@ -322,6 +426,7 @@ class Controller:
         if self.state.phase != Phase.ACTIVE:
             return
         target = self.mode.step(self.ctx)
+        self._apply_ctx_requests()
         if self.ctx.pause_request:
             reason = self.ctx.pause_request
             self.ctx.pause_request = None
@@ -340,14 +445,39 @@ class Controller:
                 self.last_sent = self.hw.send_follower(res.action)
             except Exception as e:
                 self._event("error", f"下发失败：{e}")
+            else:
+                self._note_driver()
         else:
             self.last_guard = {"limit": [], "step": [], "rejected": None}
         lt = self.mode.leader_target(self.ctx)
         if lt is not None and self.leader_torque_on:
+            ref = self.leader_last_sent or self.leader_q
+            if not ref:
+                return
+            res = self.leader_guard.filter(lt, ref)
+            self.leader_guard_flags = res.flags
+            if res.action is None:
+                self._event("error", f"主臂守卫拒绝了这一帧：{res.rejected}")
+                self.do_pause(PauseReason.MODE_REQUEST)
+                return
             try:
-                self.hw.send_leader(lt)
+                self.hw.send_leader(res.action)
+                self.leader_last_sent = res.action
             except Exception as e:
                 self._event("error", f"主臂下发失败：{e}")
+        else:
+            self.leader_guard_flags = {"limit": [], "step": [], "rejected": None}
+
+    def _note_driver(self) -> None:
+        """仿真里记下这一帧是人还是策略在开从臂（泛化热力图用；只有 mujoco 后端有仿真世界）。"""
+        if getattr(self.hw, "world", None) is None:
+            return
+        try:
+            info = self.mode.drive_info()
+            if info is not None:
+                self.hw.note_driver(info[0], self.ctx.dt, info[1])
+        except Exception as e:  # pragma: no cover - 记录失败不影响控制
+            logger.debug("记录驾驶者失败：%s", e)
 
     def _telemetry(self, now: float) -> None:
         hz = self.profile.telemetry_hz
@@ -374,6 +504,11 @@ class Controller:
                 "target": _strip(self.last_sent),
                 "tracking_error": tracking,
                 "guard": self.last_guard,
+                # M2：主臂目标、力矩、主臂守卫、两条臂末端位置（米，base_link 坐标）
+                "leader_target": _strip(self.leader_last_sent) if self.leader_torque_on else None,
+                "leader_guard": self.leader_guard_flags,
+                "torque": {"follower": self.follower_torque_on, "leader": self.leader_torque_on},
+                "ee": {"follower": ee_position(self.follower_q), "leader": ee_position(self.leader_q)},
                 "loop": {
                     "fps_target": self.profile.fps,
                     "hz": round(1.0 / mean, 1) if mean > 0 else 0.0,
@@ -408,6 +543,14 @@ class Controller:
             return
         self._refresh_ctx(now, self.profile and 1.0 / self.profile.fps)
         self._command()
+        if self.state.phase != Phase.ACTIVE:
+            # 暂停 / 急停时模式不出动作，但可以更新自己的遥测（M3：加载进度、失败原因）
+            bg = getattr(self.mode, "background", None)
+            if bg is not None:
+                try:
+                    bg(self.ctx)
+                except Exception as e:  # pragma: no cover - 防御
+                    logger.warning("模式后台更新出错：%s", e)
         self._flush_ctx_events()
         self._telemetry(now)
         self.tick_n += 1
@@ -431,8 +574,62 @@ class Controller:
                     next_t = time.perf_counter()
 
 
-def _reader(ch: Channel, inbox: queue.Queue) -> None:
+def sim_frame_result(hw: Hardware, args: dict) -> dict:
+    """控制台的仿真画面：JPEG 用 base64 走 JSON 行（640x480 约 40–80 KB）。"""
+    import base64
+
+    jpg = hw.sim_frame(
+        str(args.get("camera", "overview")),
+        int(args.get("width", 640)),
+        int(args.get("height", 480)),
+        int(args.get("quality", 75)),
+        hide_cube=bool(args.get("hide_cube", False)),
+    )
+    return {"jpeg_b64": base64.b64encode(jpg).decode("ascii")}
+
+
+# 这些命令很慢（渲染）又不改控制状态：不进控制线程，免得拖慢 30 Hz 的控制循环
+OFFLOOP_CMDS = {"sim_frame"}
+
+
+class _Offloop:
+    """一个后台线程依次处理 OFFLOOP_CMDS；排队超过 2 条直接回"忙"（页面会跳过这一帧）。"""
+
+    def __init__(self, ch: Channel):
+        self.ch = ch
+        self.q: queue.Queue = queue.Queue(maxsize=2)
+        self.hw: Hardware | None = None
+        threading.Thread(target=self._run, daemon=True, name="control-offloop").start()
+
+    def submit(self, msg: dict) -> None:
+        try:
+            self.q.put_nowait(msg)
+        except queue.Full:
+            self.ch.send(
+                {"type": "ack", "id": msg.get("id"), "ok": False, "error": "仿真画面渲染忙，跳过这一帧"}
+            )
+
+    def _run(self) -> None:
+        while True:
+            msg = self.q.get()
+            cid = msg.get("id")
+            try:
+                if self.hw is None:
+                    raise HardwareError("还没有连接")
+                result = sim_frame_result(self.hw, msg.get("args") or {})
+                self.ch.send({"type": "ack", "id": cid, "ok": True, "error": None, "result": result})
+            except (HardwareError, ValueError, KeyError) as e:
+                self.ch.send({"type": "ack", "id": cid, "ok": False, "error": str(e).strip("'\"")})
+            except Exception as e:  # pragma: no cover - 防御
+                logger.exception("仿真画面出错")
+                self.ch.send({"type": "ack", "id": cid, "ok": False, "error": f"{type(e).__name__}: {e}"})
+
+
+def _reader(ch: Channel, inbox: queue.Queue, offloop: _Offloop | None = None) -> None:
     for msg in ch:
+        if offloop is not None and msg.get("type") == "cmd" and msg.get("cmd") in OFFLOOP_CMDS:
+            offloop.submit(msg)
+            continue
         inbox.put(msg)
     inbox.put({"type": "channel_closed"})
 
@@ -452,7 +649,8 @@ def main(argv: list[str] | None = None) -> int:
     ch.send({"type": "hello", "token": a.token, "pid": os.getpid(), "v": PROTOCOL_VERSION})
 
     inbox: queue.Queue = queue.Queue()
-    threading.Thread(target=_reader, args=(ch, inbox), daemon=True, name="control-reader").start()
+    offloop = _Offloop(ch)
+    threading.Thread(target=_reader, args=(ch, inbox, offloop), daemon=True, name="control-reader").start()
 
     try:
         init = inbox.get(timeout=15)
@@ -466,6 +664,7 @@ def main(argv: list[str] | None = None) -> int:
         profile = Profile.model_validate(init["profile"])
         ctl = Controller(profile, ch.send)
         ctl.connect()
+        offloop.hw = ctl.hw
     except Exception as e:
         ch.send({"type": "fatal", "error": str(e)})
         logger.error("连接失败：%s", e)

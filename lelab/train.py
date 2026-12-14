@@ -42,6 +42,11 @@ class TrainingRequest(BaseModel):
 
     # Policy configuration
     policy_type: str = "act"
+    # M4 接管续训：从已有检查点继续微调（--policy.path）。给了它就不发 --policy.type，
+    # 策略类型和结构都从检查点的 config.json 读。
+    policy_path: str | None = None
+    # 第三方策略插件（LeRobot 的 --policy.discover_packages_path），例如平台的演示策略 lelab.inference.demo
+    policy_discover_packages_path: str | None = None
 
     # Core training parameters
     steps: int = 10000
@@ -134,7 +139,12 @@ def build_training_command(
         cmd.extend(["--dataset.image_transforms.enable", "true"])
 
     # Policy
-    cmd.extend(["--policy.type", request.policy_type])
+    if request.policy_discover_packages_path:
+        cmd.append(f"--env.discover_packages_path={request.policy_discover_packages_path}")
+    if request.policy_path:
+        cmd.extend(["--policy.path", request.policy_path])
+    else:
+        cmd.extend(["--policy.type", request.policy_type])
 
     # Core training params
     cmd.extend(["--steps", str(request.steps)])

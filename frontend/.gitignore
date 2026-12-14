@@ -8,7 +8,7 @@
 
 # Production
 /build
-/dist
+# /dist 提交在仓库里（没有 Node 的机器也能直接用），改了前端要重新 npm run build 一起提交
 
 # Misc
 .DS_Store

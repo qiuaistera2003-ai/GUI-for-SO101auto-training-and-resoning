@@ -40,14 +40,20 @@ export interface SafetySettings {
 
 export interface Profile {
   name: string;
-  backend: "sim" | "fakebus" | "real";
+  backend: "sim" | "fakebus" | "real" | "mujoco";
   description: string;
   follower: ArmSettings;
   leader: ArmSettings | null;
   fps: number;
   telemetry_hz: number;
   safety: SafetySettings;
-  sim: { leader_script: boolean };
+  sim: {
+    leader_script: boolean;
+    // 只给 mujoco 后端用
+    scene?: string;
+    randomize?: boolean;
+    seed?: number | null;
+  };
   extensions: Record<string, unknown>;
 }
 
@@ -136,6 +142,37 @@ export const MOTOR_LABELS: Record<string, string> = {
   gripper: "夹爪",
 };
 
+// MuJoCo 仿真（lelab/control/api_sim.py）
+export interface SimSceneInfo {
+  name: string;
+  title: string;
+  description: string;
+  task: string;
+  cameras: string[];
+}
+
+export interface SimStatus {
+  scene: string;
+  title: string;
+  task: string;
+  t: number;
+  episode: number;
+  episode_t: number;
+  successes: number;
+  torque: boolean;
+  cameras: string[];
+  cube?: [number, number, number];
+  // 这一回合人 / 策略各开了几秒（泛化热力图按这个分示教 / 测试）
+  drive_s?: { human?: number; policy?: number };
+  in_zone?: boolean;
+  lifted?: boolean;
+  max_lift_mm?: number;
+  success?: boolean;
+}
+
+export const isMujocoSession = (status: PlatformStatus | null) =>
+  status?.lifecycle === "running" && status.profile?.backend === "mujoco";
+
 const post = <T>(
   b: string,
   f: Fetcher,
@@ -206,4 +243,28 @@ export const platformApi = {
       { kind, duration_s, args },
       "模拟故障",
     ),
+  simInfo: (b: string, f: Fetcher) =>
+    apiRequest<{ mujoco: string | null; scenes: SimSceneInfo[] }>(
+      b,
+      f,
+      "/platform/sim/info",
+    ),
+  simReset: (b: string, f: Fetcher, randomize?: boolean) =>
+    post<{ sim: { episode: number; cube?: [number, number] } }>(
+      b,
+      f,
+      "/platform/sim/reset",
+      randomize === undefined ? {} : { randomize },
+      "重置场景",
+    ),
+  simPlaceCube: (b: string, f: Fetcher, where = "target") =>
+    post<unknown>(b, f, "/platform/sim/place_cube", { where }, "放置方块"),
+  simStreamUrl: (
+    b: string,
+    camera: string,
+    width = 640,
+    height = 480,
+    fps = 10,
+  ) =>
+    `${b}/platform/sim/stream.mjpg?camera=${encodeURIComponent(camera)}&width=${width}&height=${height}&fps=${fps}`,
 };
