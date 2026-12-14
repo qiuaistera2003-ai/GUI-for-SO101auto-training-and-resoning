@@ -67,6 +67,12 @@ import {
 } from "@/lib/hilApi";
 import type { TelemetryM2 } from "@/lib/m2Api";
 import { cn } from "@/lib/utils";
+import {
+  PRECISION_HINT,
+  PRECISION_OPTIONS,
+  type Precision,
+  useTrainingPrecisionPlan,
+} from "@/lib/precision";
 
 // ------------------------------------------------------------------ 小部件
 const Panel: React.FC<{
@@ -490,6 +496,7 @@ const HilLoop: React.FC = () => {
   const [mergeSel, setMergeSel] = useState<string[]>([]);
   const [trainSteps, setTrainSteps] = useState(2000);
   const [trainBatch, setTrainBatch] = useState(8);
+  const [trainPrecision, setTrainPrecision] = useState<Precision>("auto");
   const [trainWhere, setTrainWhere] = useState<"local" | "cloud">("local");
   const [lossPts, setLossPts] = useState<[number, number][]>([]);
   const [lastSession, setLastSession] = useState<{
@@ -861,6 +868,13 @@ const HilLoop: React.FC = () => {
       refreshLoop();
       setTimeout(refreshDatasets, 3000);
     });
+  const trainPlan = useTrainingPrecisionPlan(
+    b,
+    f,
+    curRound?.checkpoint_type,
+    trainPrecision,
+    trainWhere === "cloud" ? "ssh_cloud" : "local",
+  );
   const doTrain = () =>
     curRound &&
     run("开始微调", () =>
@@ -871,6 +885,7 @@ const HilLoop: React.FC = () => {
         batch_size: trainBatch,
         num_workers: 2,
         device: null,
+        precision: trainPrecision,
         where: trainWhere,
       }),
     ).then(refreshLoop);
@@ -1710,6 +1725,37 @@ const HilLoop: React.FC = () => {
                   onChange={(v) => setTrainBatch(Math.round(v))}
                 />
               </div>
+              <label className="block text-[11px] text-gray-400" title={PRECISION_HINT}>
+                <span className="block mb-0.5">精度</span>
+                <Select
+                  value={trainPrecision}
+                  onValueChange={(v) => setTrainPrecision(v as Precision)}
+                >
+                  <SelectTrigger
+                    className="h-8 bg-gray-800 border-gray-700 text-xs"
+                    data-testid="hil-train-precision"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PRECISION_OPTIONS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+              {trainPlan && trainPrecision !== "auto" && (
+                <div className="text-[11px]" data-testid="hil-precision-plan">
+                  <div className="text-gray-400">
+                    {curRound?.checkpoint_type}：{trainPlan.effective}
+                  </div>
+                  {trainPlan.warning && (
+                    <div className="text-yellow-300">⚠ {trainPlan.warning}</div>
+                  )}
+                </div>
+              )}
               <div className="flex items-center gap-1 text-[11px]" data-testid="train-where">
                 <span className="text-gray-400 mr-1">在哪训：</span>
                 {(["local", "cloud"] as const).map((w) => (

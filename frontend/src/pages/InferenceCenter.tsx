@@ -70,6 +70,11 @@ import {
   type SSHResult,
 } from "@/lib/inferenceCenterApi";
 import { cn } from "@/lib/utils";
+import {
+  PRECISION_HINT,
+  PRECISION_OPTIONS,
+  type Precision,
+} from "@/lib/precision";
 import SimScenePanel from "@/components/platform/SimScenePanel";
 import { isMujocoSession } from "@/lib/platformApi";
 
@@ -1116,6 +1121,50 @@ const InferenceCenter: React.FC = () => {
           ))}
         </div>
       )}
+      <Field label="精度" hint={PRECISION_HINT}>
+        <Select
+          value={s.precision ?? "auto"}
+          onValueChange={(v) =>
+            update((d) => void (d.precision = v as Precision))
+          }
+        >
+          <SelectTrigger
+            className="h-8 bg-gray-800 border-gray-700 text-sm"
+            data-testid="precision-select"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {PRECISION_OPTIONS.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+      {cmd?.precision && (
+        <div className="text-[11px] space-y-0.5" data-testid="precision-plan">
+          {ckptInfo?.ok && ckptInfo.kind === "lerobot" && (
+            <div className="text-gray-500">
+              检查点保存的：{ckptInfo.saved_dtype ?? "float32"}
+              {ckptInfo.saved_use_amp ? " + AMP" : ""}
+              {ckptInfo.precision_mode === "amp"
+                ? " · 这类模型没有 16 位参数，16 位只能用 AMP"
+                : " · 这类模型能把参数换成 16 位（bfloat16）"}
+            </div>
+          )}
+          <div className="text-gray-300">实际：{cmd.precision.effective}</div>
+          {cmd.precision.warning && (
+            <div className="text-yellow-300">⚠ {cmd.precision.warning}</div>
+          )}
+          {s.location === "cloud" && s.precision !== "auto" && (
+            <div className="text-gray-500">
+              精度在云端服务启动时生效：改了精度要先「停止」再「启动」云端服务
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -1570,6 +1619,19 @@ const InferenceCenter: React.FC = () => {
                   : "异步不引导"}{" "}
               · H={inf.policy?.chunk_size}
               {inf.policy?.device && ` · ${inf.policy.device}`}
+              {inf.policy?.precision && (
+                <span data-testid="precision-actual">
+                  {" · "}
+                  {inf.policy.precision.params_dtype
+                    ? `参数 ${inf.policy.precision.params_dtype}${
+                        inf.policy.precision.params_share != null &&
+                        inf.policy.precision.params_share < 0.999
+                          ? `（${Math.round(inf.policy.precision.params_share * 100)}%）`
+                          : ""
+                      }${inf.policy.precision.use_amp_active ? " + AMP" : ""}`
+                    : inf.policy.precision.effective}
+                </span>
+              )}
               {inf.loaded_in_s != null && (
                 <span className="text-gray-500">
                   {" "}

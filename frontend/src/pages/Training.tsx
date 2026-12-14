@@ -87,6 +87,7 @@ function configToRequest(c: TrainingConfig): TrainingRequest {
     trackio_space_id: c.trackio_space_id,
     policy_device: c.policy_device,
     policy_use_amp: c.policy_use_amp,
+    policy_precision: c.policy_precision ?? "auto",
     optimizer_type: c.optimizer_type,
     optimizer_lr: c.optimizer_lr,
     optimizer_weight_decay: c.optimizer_weight_decay,
@@ -132,6 +133,7 @@ const ConfigurationMode: React.FC = () => {
     resume: false,
     trackio_enable: false,
     policy_use_amp: false,
+    policy_precision: "auto",
     optimizer_type: "adam",
     use_policy_training_preset: true,
   });

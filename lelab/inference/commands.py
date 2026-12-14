@@ -68,6 +68,7 @@ def rollout_argv(
         ]
     else:
         argv += [f"--policy.path={s.checkpoint or '<检查点目录>'}", f"--device={s.resolved_device()}"]
+        argv += precision_args(s)
         if s.engine == "sync":
             argv.append("--inference.type=sync")
         else:
@@ -84,6 +85,17 @@ def rollout_argv(
                 ]
     argv.append("--return_to_initial_position=false")
     return argv
+
+
+def precision_args(s: InferenceSettings) -> list[str]:
+    """本机推理时精度对应的 lerobot-rollout 参数（远程推理的精度在服务器那边，见 describe）。"""
+    plan = s.precision_plan()
+    out: list[str] = []
+    if plan.dtype:
+        out.append(f"--policy.dtype={plan.dtype}")
+    if plan.use_amp is not None:
+        out.append(f"--policy.use_amp={'true' if plan.use_amp else 'false'}")
+    return out
 
 
 def server_features(s: InferenceSettings) -> list[dict]:
@@ -178,6 +190,8 @@ def describe(s: InferenceSettings, *, fps: int, follower_port: str = "", followe
     client = rollout_argv(s, fps=fps, follower_port=follower_port, follower_id=follower_id)
     out: dict = {"client_argv": client, "client_shell": shell(client), "notes": []}
     notes = out["notes"]
+    plan = s.precision_plan()
+    out["precision"] = plan.to_dict()
     if s.is_remote:
         cfg = server_config(s, fps=fps)
         out["server_yaml"] = to_yaml(cfg)
@@ -186,6 +200,16 @@ def describe(s: InferenceSettings, *, fps: int, follower_port: str = "", followe
             notes.append(
                 "演示模型 lelab_demo 不是 LeRobot 自带的策略：服务器端要先 import lelab.inference.demo，"
                 "所以用 python -m lelab.inference.serve --config_path=server.yaml 代替 lerobot-policy-server。"
+            )
+        if s.location != "lan" and plan.dtype:
+            out["server_shell"] = (
+                f"LELAB_POLICY_DTYPE={plan.dtype} python -m lelab.inference.serve --config_path=server.yaml"
+            )
+            notes.append(
+                "LeRobot 0.7 的 server.yaml 没有精度这一项，lerobot-policy-server 总是按检查点保存的精度加载。"
+                f"平台在服务器读完检查点配置后把 policy.dtype 改成 {plan.dtype}（lelab/inference/server_precision.py），"
+                "所以要用 python -m lelab.inference.serve 并带上环境变量 LELAB_POLICY_DTYPE"
+                "（Windows 命令行先 set LELAB_POLICY_DTYPE=" + plan.dtype + "）。"
             )
         if s.location == "cloud":
             ssh = s.ssh
@@ -198,5 +222,7 @@ def describe(s: InferenceSettings, *, fps: int, follower_port: str = "", followe
         "平台在下发前多一层安全守卫（关节限位 + 每帧限速）和看门狗（浏览器心跳），命令行里没有。"
         "命令行里急停只能 Ctrl+C。"
     )
+    if plan.warning:
+        notes.append(f"精度：{plan.warning}")
     notes.append("平台推理固定 interpolation_multiplier=1（控制循环频率 = 档案 fps）。")
     return out

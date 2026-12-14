@@ -1,3 +1,4 @@
+import type { Precision } from "@/lib/precision";
 import type { JobTargetSpec } from "@/lib/jobsApi";
 
 export interface TrainingConfig {
@@ -34,6 +35,8 @@ export interface TrainingConfig {
   // Policy-specific parameters
   policy_device?: string;
   policy_use_amp: boolean;
+  // 精度开关（auto / fp32 / half），见 lelab/precision.py；发了它后端就不再看 policy_use_amp
+  policy_precision?: Precision;
 
   // Optimizer parameters
   optimizer_type?: string;

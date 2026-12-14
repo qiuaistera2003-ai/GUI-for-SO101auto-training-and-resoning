@@ -28,6 +28,7 @@ from collections import deque
 from pathlib import Path
 
 from .commands import server_config, to_yaml
+from .server_precision import ENV as PRECISION_ENV
 from .settings import InferenceSettings, SSHSettings, inference_dir
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,8 @@ class ManagedProcess:
         self.ready_at: float | None = None
         self.exit_code: int | None = None
         self.cmd: list[str] = []
+        # 推理服务按什么精度启动的（LELAB_POLICY_DTYPE，None = 跟检查点）；改了精度要重启才生效
+        self.dtype: str | None = None
         self._lock = threading.Lock()
 
     def running(self) -> bool:
@@ -143,6 +146,7 @@ class ManagedProcess:
             "ready_at": self.ready_at,
             "exit_code": self.exit_code,
             "cmd": " ".join(shlex.quote(c) for c in self.cmd) if self.cmd else "",
+            "dtype": self.dtype,
             "logs": list(self.logs)[-tail:],
         }
 
@@ -164,7 +168,13 @@ def start_local_server(s: InferenceSettings, *, fps: int) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(to_yaml(cfg), encoding="utf-8")
     cmd = [sys.executable, "-m", "lelab.inference.serve", f"--config_path={path}"]
-    local_server.start(cmd, ready_re=READY_RE)
+    env = _child_env()
+    env.pop(PRECISION_ENV, None)
+    dtype = s.precision_plan().dtype
+    if dtype:
+        env[PRECISION_ENV] = dtype
+    local_server.start(cmd, ready_re=READY_RE, env=env)
+    local_server.dtype = dtype
     return local_server.status()
 
 
@@ -310,11 +320,25 @@ def remote_start(s: InferenceSettings, *, fps: int) -> dict:
     )
     if up["code"] != 0:
         return {"ok": False, "step": "上传 server.yaml", **up}
+    # 精度：lerobot-policy-server 没有这一项，把 server_precision.py 传上去，加载前改 policy.dtype
+    dtype = s.precision_plan().dtype
+    precision = ""
+    if dtype:
+        src = (Path(__file__).resolve().parent / "server_precision.py").read_bytes()
+        up = ssh_run(
+            ssh,
+            f"mkdir -p {shlex.quote(p['plugin'])} && cat > {shlex.quote(p['plugin'] + '/lelab_server_precision.py')}",
+            stdin=src,
+        )
+        if up["code"] != 0:
+            return {"ok": False, "step": "上传精度插件", **up}
+        precision = f'import lelab_server_precision as lp; lp.install("{dtype}"); '
     # 有演示插件就带上它（PYTHONPATH），没有就是普通的 lerobot-policy-server
     serve = (
         "python -c 'import sys; "
         "import importlib.util as u; "
         'u.find_spec("lelab") and __import__("lelab.inference.demo"); '
+        f"{precision}"
         "from lerobot.scripts.lerobot_policy_server import main; main()'"
     )
     script = (
@@ -327,7 +351,10 @@ def remote_start(s: InferenceSettings, *, fps: int) -> dict:
         f"echo $! > {shlex.quote(p['pid'])}; echo STARTED $(cat {shlex.quote(p['pid'])})"
     )
     r = ssh_run(ssh, f"bash -lc {shlex.quote(script)}", timeout=30)
-    return {"ok": r["code"] == 0, "step": "启动", **r}
+    out = {"ok": r["code"] == 0, "step": "启动", **r, "dtype": dtype}
+    if "ALREADY_RUNNING" in r["stdout"]:
+        out["hint"] = "云端服务已经在跑，还是按上次启动时的精度和模型：要换精度先「停止」再「启动」"
+    return out
 
 
 def remote_status(s: InferenceSettings, tail: int = 40) -> dict:

@@ -189,6 +189,7 @@ def command(profile: str) -> dict:
             num_workers=2,
             device=None,
             lr=None,
+            precision=(last.get("train") or {}).get("precision") or "auto",
         )
         from ..train import build_training_command
 
@@ -291,6 +292,8 @@ class TrainBody(BaseModel):
     num_workers: int = Field(2, ge=0, le=32)
     device: str | None = None
     lr: float | None = None
+    # 模型精度：auto / fp32 / half（16 位），见 lelab/precision.py
+    precision: Literal["auto", "fp32", "half"] = "auto"
     # local：本机；cloud：这个档案推理中心「云端」那台机器（SSH）
     where: Literal["local", "cloud"] = "local"
     # 云端微调训练完是否自动取回最后一个检查点；不填 = 推理位置是云端就不取回，否则取回
@@ -311,6 +314,7 @@ def train(body: TrainBody) -> dict:
             num_workers=body.num_workers,
             device=body.device,
             lr=body.lr,
+            precision=body.precision,
             where=body.where,
             fetch_final=body.fetch_final,
         )

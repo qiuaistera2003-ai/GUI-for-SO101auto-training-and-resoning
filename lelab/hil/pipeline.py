@@ -254,6 +254,7 @@ def build_finetune_request(
     num_workers: int,
     device: str | None,
     lr: float | None,
+    precision: str = "auto",
     policy_type: str | None = None,
 ):
     from ..train import TrainingRequest
@@ -272,6 +273,7 @@ def build_finetune_request(
         log_freq=max(1, min(250, steps // 20 or 1)),
         save_freq=steps,
         policy_device=device,
+        policy_precision=precision,
         optimizer_type=None,  # 用策略自带的训练预设（lerobot-train 的 use_policy_training_preset）
         optimizer_lr=lr,
         job_name=f"hil_{ptype}",
@@ -287,6 +289,7 @@ def start_finetune(
     num_workers: int,
     device: str | None,
     lr: float | None,
+    precision: str = "auto",
     where: str = "local",
     fetch_final: bool | None = None,
 ) -> dict:
@@ -336,6 +339,7 @@ def start_finetune(
         num_workers=num_workers,
         device=device,
         lr=lr,
+        precision=precision,
         policy_type=ptype,
     )
     record = job_registry.start(req, target)
@@ -345,6 +349,7 @@ def start_finetune(
         "job_id": record.id,
         "steps": steps,
         "batch_size": batch_size,
+        "precision": precision,
         "started_at": time.time(),
         "dataset": merged["repo_id"],
         "from_checkpoint": rnd["checkpoint"],

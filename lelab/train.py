@@ -20,7 +20,7 @@ lives in app/jobs.py.
 
 import json
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel
 
@@ -81,6 +81,10 @@ class TrainingRequest(BaseModel):
     # Policy-specific
     policy_device: str | None = None
     policy_use_amp: bool = False
+    # 精度开关：auto = 不改（模型 / 检查点自己的设置）；fp32；half = 16 位。给了它就由它决定
+    # --policy.dtype / --policy.use_amp / --accelerator.mixed_precision，policy_use_amp 不再起作用；
+    # 不给（老的请求）就按 policy_use_amp。翻译规则见 lelab/precision.py
+    policy_precision: Literal["auto", "fp32", "half"] | None = None
     # Hub upload (set by HfCloudJobRunner; not exposed in the form)
     policy_push_to_hub: bool = False
     policy_repo_id: str | None = None
@@ -105,6 +109,15 @@ class TrainingRequest(BaseModel):
     # Advanced
     use_policy_training_preset: bool = True
     config_path: str | None = None
+
+
+def precision_plan_for(request: TrainingRequest, *, device: str | None, is_cloud: bool):
+    """这次训练的精度怎么落地（lelab.precision.PrecisionPlan）；老请求没带 policy_precision 时返回 None。"""
+    if request.policy_precision is None:
+        return None
+    from lelab.precision import training_plan
+
+    return training_plan(request.policy_type, request.policy_precision, device=device, is_cloud=is_cloud)
 
 
 def build_training_command(
@@ -154,12 +167,6 @@ def build_training_command(
         cmd.extend(["--seed", str(request.seed)])
 
     # Policy device / AMP / hub
-    cmd.extend(["--policy.use_amp", "true" if request.policy_use_amp else "false"])
-    # On HF Cloud, lerobot's submit_to_hf owns the model repo and sets push_to_hub on
-    # the pod itself; _pod_forwarded_args drops any --policy.push_to_hub/--policy.repo_id
-    # we'd pass, so we must not emit them. Local runs keep the existing behavior:
-    # LeRobot defaults push_to_hub=True and demands --policy.repo_id when so.
-    # submit_to_hf also resets policy.device so the pod picks its own device.
     is_cloud = job_target is not None and job_target.runner == "hf_cloud"
     # 云端（SSH）：命令在云端机器上跑，本机的设备探测不算数；没指定就按租卡的常见情况用 cuda
     is_ssh = job_target is not None and job_target.runner == "ssh_cloud"
@@ -169,6 +176,16 @@ def build_training_command(
         device = request.policy_device or "cuda"
     else:
         device = request.policy_device or auto_select_torch_device().type
+    plan = precision_plan_for(request, device=device, is_cloud=is_cloud)
+    use_amp = request.policy_use_amp if plan is None else bool(plan.use_amp)
+    cmd.extend(["--policy.use_amp", "true" if use_amp else "false"])
+    if plan is not None and plan.dtype:
+        cmd.extend(["--policy.dtype", plan.dtype])
+    # On HF Cloud, lerobot's submit_to_hf owns the model repo and sets push_to_hub on
+    # the pod itself; _pod_forwarded_args drops any --policy.push_to_hub/--policy.repo_id
+    # we'd pass, so we must not emit them. Local runs keep the existing behavior:
+    # LeRobot defaults push_to_hub=True and demands --policy.repo_id when so.
+    # submit_to_hf also resets policy.device so the pod picks its own device.
     if not is_cloud:
         cmd.extend(["--policy.device", device])
         cmd.extend(["--policy.push_to_hub", "true" if request.policy_push_to_hub else "false"])
@@ -178,7 +195,10 @@ def build_training_command(
     # above stays for the saved config, which evaluation and inference read. fp16 matches the
     # torch.autocast default they run under on CUDA, and works on pre-Ampere GPUs such as the
     # T4. HF Jobs pods are GPUs.
-    if request.policy_use_amp and (is_cloud or device == "cuda"):
+    if plan is not None:
+        if plan.mixed_precision:
+            cmd.extend(["--accelerator.mixed_precision", plan.mixed_precision])
+    elif request.policy_use_amp and (is_cloud or device == "cuda"):
         cmd.extend(["--accelerator.mixed_precision", "fp16"])
 
     # GR00T-specific policy flags. These options only exist on the groot config,

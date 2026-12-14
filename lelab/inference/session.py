@@ -181,6 +181,15 @@ class InferenceSession:
             raise ValueError("还没有选模型（检查点）")
         policy_cfg = PreTrainedConfig.from_pretrained(s.checkpoint)
         policy_cfg.pretrained_path = s.checkpoint
+        # 精度开关：大模型改参数存储类型（policy.dtype），小模型只能开 AMP（policy.use_amp）。
+        # 和命令行的 --policy.dtype / --policy.use_amp 是同一个字段，见 lelab/precision.py
+        plan = s.precision_plan(policy_cfg.type)
+        if plan.dtype:
+            import torch
+
+            policy_cfg.dtype = getattr(torch, plan.dtype)
+        if plan.use_amp is not None:
+            policy_cfg.use_amp = plan.use_amp
         if s.engine == "sync":
             inference = SyncInferenceConfig()
         else:
@@ -262,19 +271,29 @@ class InferenceSession:
                 device=str(cfg.device),
                 path=s.checkpoint,
                 supports_rtc=bool(getattr(pol, "supports_rtc", lambda: False)()),
+                precision={
+                    **s.precision_plan(c.type).to_dict(),
+                    **_param_precision(pol),
+                    # LeRobot 只在同步引擎、CUDA 上按 use_amp 开 autocast
+                    "use_amp_active": bool(getattr(c, "use_amp", False))
+                    and str(cfg.device).startswith("cuda")
+                    and s.engine == "sync",
+                },
             )
         if s.is_remote and self.runtime is not None:
             client = getattr(self.engine, "client", None)
             desc = getattr(client, "descriptor", None) or {}
             caps = getattr(client, "capabilities", None)
             steps = getattr(caps, "execution_steps", None)
+            rtype = _descriptor_policy_type(desc) or _local_policy_type(s.server.checkpoint or s.checkpoint)
             info.update(
-                type=_descriptor_policy_type(desc) or _local_policy_type(s.server.checkpoint or s.checkpoint),
+                type=rtype,
                 chunk_size=int(caps.prediction_steps) if caps else None,
                 n_action_steps=int(steps) if steps else None,
                 device="远程",
                 path=s.server.checkpoint or s.checkpoint,
                 supports_rtc=bool(caps and any(m.value.startswith("rtc") for m in caps.modes)),
+                precision=s.precision_plan(rtype).to_dict(),
             )
             self.remote_info = {
                 "endpoint": s.effective_endpoint(),
@@ -621,6 +640,22 @@ class InferenceSession:
             "seams": seams,
             "last_seam": last_seam,
         }
+
+
+def _param_precision(policy) -> dict:
+    """模型参数实际是什么类型：占参数量最多的 dtype 和它的占比（大模型 bf16 时会留少数层在 32 位）。"""
+    counts: dict[str, int] = {}
+    try:
+        for prm in policy.parameters():
+            k = str(prm.dtype).removeprefix("torch.")
+            counts[k] = counts.get(k, 0) + prm.numel()
+    except Exception:
+        return {}
+    total = sum(counts.values())
+    if not total:
+        return {}
+    main = max(counts, key=counts.__getitem__)
+    return {"params_dtype": main, "params_share": round(counts[main] / total, 3)}
 
 
 def _descriptor_policy_type(desc) -> str | None:

@@ -180,6 +180,12 @@ def prepare_start(prof: _profiles.Profile, settings: dict | None) -> tuple[Infer
             notes.append("已生成演示检查点")
     if s.location == "local_server":
         st = servers.local_server.status()
+        want = s.precision_plan().dtype
+        if st["state"] in ("starting", "ready") and servers.local_server.dtype != want:
+            # 服务是按别的精度启动的：精度只在加载模型时起作用，重启才生效
+            servers.local_server.stop()
+            st = servers.local_server.status()
+            notes.append("精度改了，已重启本机推理服务")
         if st["state"] not in ("starting", "ready"):
             try:
                 servers.start_local_server(s, fps=prof.fps)
