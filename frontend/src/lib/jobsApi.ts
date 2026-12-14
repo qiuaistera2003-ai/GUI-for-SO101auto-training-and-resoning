@@ -56,8 +56,38 @@ export interface TrainingRequest {
   policy_use_relative_actions?: boolean;
   policy_relative_exclude_joints?: string[];
   policy_use_bf16?: boolean;
+  // 从已有模型继续训（--policy.path）
+  policy_path?: string;
   // Optional target for runner dispatch; omitted ⇒ local.
-  target?: { runner: "local" | "hf_cloud"; flavor?: string };
+  target?: JobTargetSpec;
+}
+
+// 云端（SSH）目标机：和推理中心「云端」同一套字段
+export interface SshSettings {
+  host: string;
+  port: number;
+  user: string;
+  key_path: string;
+  activate: string;
+  workdir: string;
+  local_port?: number;
+}
+
+export const EMPTY_SSH: SshSettings = {
+  host: "",
+  port: 22,
+  user: "root",
+  key_path: "",
+  activate: "",
+  workdir: "/root/autodl-tmp/lelab",
+};
+
+export interface JobTargetSpec {
+  runner: "local" | "hf_cloud" | "ssh_cloud";
+  flavor?: string;
+  ssh?: SshSettings;
+  // ssh_cloud：训练正常结束后自动把最后一个检查点取回本机
+  fetch_final?: boolean;
 }
 
 export interface JobRecord {
@@ -71,13 +101,19 @@ export interface JobRecord {
   exit_code: number | null;
   error_message: string | null;
   metrics: TrainingMetrics;
-  runner: "local" | "hf_cloud" | "imported";
+  runner: "local" | "hf_cloud" | "ssh_cloud" | "imported";
   hf_job_id: string | null;
   hf_flavor: string | null;
   hf_repo_id: string | null;
   hf_job_url: string | null;
   tracking_url: string | null;
   checkpoint_count: number;
+  // ssh_cloud
+  ssh?: SshSettings | null;
+  remote_dir?: string | null;
+  remote_launched?: boolean;
+  remote_checkpoints?: string[];
+  fetch_final?: boolean;
 }
 
 // Per-running-job snapshot pushed by the watchdog over WS at ~1Hz. Subset
@@ -304,4 +340,66 @@ export async function listHubJobs(
     if (e instanceof ApiError) return EMPTY_HUB;
     throw e;
   }
+}
+
+// ------------------------------------------------------------------ 云端（SSH）训练
+export interface SshPreset {
+  profile: string;
+  ssh: SshSettings;
+  location: string;
+}
+
+export async function getSshRunners(
+  baseUrl: string,
+  fetcher: Fetcher,
+): Promise<{ presets: SshPreset[]; last: SshSettings | null }> {
+  return apiRequest(baseUrl, fetcher, "/jobs/runners/ssh", { action: "读取云端设置" });
+}
+
+export interface SshCheckResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  hint: string | null;
+  elapsed_ms: number;
+  info: Record<string, string | string[] | number>;
+  warnings: string[];
+}
+
+export async function checkSshRunner(
+  baseUrl: string,
+  fetcher: Fetcher,
+  ssh: SshSettings,
+): Promise<SshCheckResult> {
+  return apiRequest(baseUrl, fetcher, "/jobs/runners/ssh/check", {
+    method: "POST",
+    body: ssh,
+    action: "测试云端连接",
+  });
+}
+
+/** 解析 AutoDL 控制台给的登录命令：ssh -p 12345 root@connect.xxx.seetacloud.com */
+export async function parseSshCommand(
+  baseUrl: string,
+  fetcher: Fetcher,
+  command: string,
+): Promise<Partial<SshSettings>> {
+  return apiRequest(baseUrl, fetcher, "/inference/ssh/parse", {
+    method: "POST",
+    body: { command },
+    action: "解析登录命令",
+  });
+}
+
+/** 云端（SSH）训练：把一个检查点取回本机（后台进行，进度看检查点列表的 fetch_*） */
+export async function fetchJobCheckpoint(
+  baseUrl: string,
+  fetcher: Fetcher,
+  jobId: string,
+  step: number,
+): Promise<{ state: "running" | "done"; ref?: string }> {
+  return apiRequest(baseUrl, fetcher, `/jobs/${jobId}/checkpoints/${step}/fetch`, {
+    method: "POST",
+    action: "取回检查点",
+  });
 }
