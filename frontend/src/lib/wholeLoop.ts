@@ -227,7 +227,6 @@ const ROUTE_STEPS: [prefix: string, ids: string[]][] = [
   ["/inference-center", ["infer"]],
   ["/inference", ["infer"]],
   ["/hil", ["hil", "finetune", "deploy"]],
-  ["/genmap", ["sim-test"]],
 ];
 
 export function stepsForPath(pathname: string): LoopStep[] {
