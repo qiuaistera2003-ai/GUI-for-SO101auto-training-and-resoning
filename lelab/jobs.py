@@ -671,6 +671,21 @@ def _with_default_trackio_space(config: TrainingRequest) -> TrainingRequest:
     return config.model_copy(update={"trackio_space_id": f"{info['name']}/lelab-trackio"})
 
 
+def _with_demo_plugin(config: TrainingRequest) -> TrainingRequest:
+    """从平台演示模型（type=lelab_demo）微调时，自动带上演示策略插件，训练页里不用另外填。"""
+    if not config.policy_path or config.policy_discover_packages_path:
+        return config
+    try:
+        cfg = json.loads((Path(config.policy_path).expanduser() / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return config
+    if cfg.get("type") != "lelab_demo":
+        return config
+    return config.model_copy(
+        update={"policy_discover_packages_path": "lelab.inference.demo", "policy_type": "lelab_demo"}
+    )
+
+
 def _job_dir(output_root: Path, job_id: str) -> Path:
     return output_root / job_id
 
@@ -864,6 +879,7 @@ class JobRegistry:
         if target.runner == "ssh_cloud" and (target.ssh is None or not target.ssh.host.strip()):
             raise ValueError("云端（SSH）训练要先填目标机的主机地址")
         config = _with_default_trackio_space(config)
+        config = _with_demo_plugin(config)
 
         with self._lock:
             # Local trainings are bounded by this machine's GPU/USB resources,

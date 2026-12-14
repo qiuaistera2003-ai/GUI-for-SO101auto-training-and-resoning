@@ -95,7 +95,11 @@ export interface TrainInfo {
     current_loss: number | null;
     eta_seconds: number | null;
   } | null;
-  checkpoints?: { step: number; source: string; ref: string }[];
+  checkpoints?: { step: number; source: string; ref: string; remote_path?: string | null }[];
+  // 云端微调：where=cloud，host 是训练那台机器
+  where?: "local" | "cloud";
+  host?: string | null;
+  runner?: string | null;
 }
 
 export interface MergedInfo {
@@ -245,6 +249,8 @@ export const hilApi = {
       batch_size: number;
       num_workers: number;
       device: string | null;
+      // local：本机；cloud：推理中心「云端」那台机器（SSH）
+      where?: "local" | "cloud";
     },
   ) => post<{ job_id: string }>(b, f, "/hil/train", body, "开始微调"),
   deploy: (b: string, f: Fetcher, profile: string, round: number) =>

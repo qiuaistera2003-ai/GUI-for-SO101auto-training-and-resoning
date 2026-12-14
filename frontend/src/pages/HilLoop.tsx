@@ -490,6 +490,7 @@ const HilLoop: React.FC = () => {
   const [mergeSel, setMergeSel] = useState<string[]>([]);
   const [trainSteps, setTrainSteps] = useState(2000);
   const [trainBatch, setTrainBatch] = useState(8);
+  const [trainWhere, setTrainWhere] = useState<"local" | "cloud">("local");
   const [lossPts, setLossPts] = useState<[number, number][]>([]);
   const [lastSession, setLastSession] = useState<{
     session_id: string;
@@ -870,6 +871,7 @@ const HilLoop: React.FC = () => {
         batch_size: trainBatch,
         num_workers: 2,
         device: null,
+        where: trainWhere,
       }),
     ).then(refreshLoop);
   const doDeploy = () =>
@@ -1708,12 +1710,42 @@ const HilLoop: React.FC = () => {
                   onChange={(v) => setTrainBatch(Math.round(v))}
                 />
               </div>
+              <div className="flex items-center gap-1 text-[11px]" data-testid="train-where">
+                <span className="text-gray-400 mr-1">在哪训：</span>
+                {(["local", "cloud"] as const).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setTrainWhere(w)}
+                    className={`rounded px-2 py-0.5 border ${
+                      trainWhere === w
+                        ? "border-orange-500 bg-orange-900/40 text-orange-200"
+                        : "border-gray-700 text-gray-400 hover:text-gray-200"
+                    }`}
+                    data-testid={`train-where-${w}`}
+                  >
+                    {w === "local" ? "本机" : "云端（SSH）"}
+                  </button>
+                ))}
+              </div>
+              {trainWhere === "cloud" && (
+                <div className="text-[11px] text-gray-500" data-testid="train-where-hint">
+                  {inf?.ssh?.host
+                    ? `用推理中心「云端」那台机器：${inf.ssh.user}@${inf.ssh.host}:${inf.ssh.port}。合并好的数据集和当前模型会传上去；${
+                        inf.location === "cloud"
+                          ? "推理也在云端，训完直接用云端检查点，不取回"
+                          : "推理在本机，训完自动取回最后一个检查点"
+                      }。`
+                    : "还没填云端：先到推理中心「云端」里填 SSH 主机、激活命令和工作目录。"}
+                </div>
+              )}
               <Button
                 size="sm"
                 className="h-8 w-full bg-orange-700 hover:bg-orange-600"
                 disabled={
                   !curRound?.merged ||
                   !!busy ||
+                  (trainWhere === "cloud" && !inf?.ssh?.host) ||
                   (!!curRound?.train?.job_id &&
                     !["done", "failed", "interrupted"].includes(
                       String(curRound.train.state),
@@ -1776,7 +1808,14 @@ const HilLoop: React.FC = () => {
               >
                 <Rocket className="mr-1 h-4 w-4" /> 部署{" "}
                 {trainDone
-                  ? shortPath(curRound?.train?.checkpoints?.slice(-1)[0]?.ref)
+                  ? shortPath(
+                      (() => {
+                        const last = curRound?.train?.checkpoints?.slice(-1)[0];
+                        return last?.source === "ssh" || inf?.location === "cloud"
+                          ? last?.remote_path ?? last?.ref
+                          : last?.ref;
+                      })(),
+                    )
                   : ""}
               </Button>
               <div className="text-[11px] text-gray-500">
