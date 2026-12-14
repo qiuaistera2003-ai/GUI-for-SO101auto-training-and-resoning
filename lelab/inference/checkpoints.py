@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 
+from ..precision import supports_weight_dtype
 from .settings import checkpoints_dir
 
 # LeRobot 0.7 源码里实现了 RTC 引导的策略类型
@@ -137,6 +138,10 @@ def inspect(path: str | Path) -> dict:
         ),
         recommend="cloud" if t in HEAVY_TYPES else "local",
         demo=(p / "lelab_demo.json").exists(),
+        # 精度：检查点保存时的参数类型 / 是否开了 AMP；weights = 能把参数换成 16 位，amp = 只能混合精度
+        saved_dtype=cfg.get("dtype"),
+        saved_use_amp=bool(cfg.get("use_amp")),
+        precision_mode="weights" if supports_weight_dtype(t) else "amp",
     )
     if t == "act" and cfg.get("temporal_ensemble_coeff") is not None:
         w.append("ACT 开了时间集成（temporal_ensemble_coeff）：异步 / 远程推理要求关掉，只能用同步")

@@ -966,6 +966,24 @@ def install_training_extra_status():
     return handle_install_training_extra_status()
 
 
+@app.get("/system/precision-plan")
+def get_precision_plan(
+    policy_type: str,
+    precision: Literal["auto", "fp32", "half"] = "auto",
+    runner: str = "local",
+    device: str | None = None,
+):
+    """训练页的精度开关：这个模型选这一档实际会怎么训练（--policy.dtype 还是 AMP，或者不生效及原因）。"""
+    from lerobot.utils.device_utils import auto_select_torch_device
+
+    from .precision import supports_weight_dtype, training_plan
+
+    is_cloud = runner != "local"
+    dev = None if is_cloud else device or auto_select_torch_device().type
+    plan = training_plan(policy_type, precision, device=dev, is_cloud=is_cloud)
+    return {**plan.to_dict(), "device": dev, "weights": supports_weight_dtype(policy_type)}
+
+
 @app.get("/system/policy-extra/{policy_type}")
 def get_policy_extra(policy_type: str):
     """Whether the optional LeRobot extra a policy needs (e.g. transformers for

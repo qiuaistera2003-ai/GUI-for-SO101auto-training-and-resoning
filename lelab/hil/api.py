@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -188,6 +189,7 @@ def command(profile: str) -> dict:
             num_workers=2,
             device=None,
             lr=None,
+            precision=(last.get("train") or {}).get("precision") or "auto",
         )
         from ..train import build_training_command
 
@@ -290,6 +292,8 @@ class TrainBody(BaseModel):
     num_workers: int = Field(2, ge=0, le=32)
     device: str | None = None
     lr: float | None = None
+    # 模型精度：auto / fp32 / half（16 位），见 lelab/precision.py
+    precision: Literal["auto", "fp32", "half"] = "auto"
 
 
 @router.post("/hil/train")
@@ -306,6 +310,7 @@ def train(body: TrainBody) -> dict:
             num_workers=body.num_workers,
             device=body.device,
             lr=body.lr,
+            precision=body.precision,
         )
     except JobAlreadyRunningError as e:
         raise HTTPException(409, f"已经有训练任务在跑：{e}") from e

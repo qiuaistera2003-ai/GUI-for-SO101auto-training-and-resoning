@@ -2,6 +2,7 @@
 // （LeLab 原来的 inferenceApi.ts 是旧的"推理"页面用的，和这里无关。）
 import { Fetcher, apiRequest } from "./apiClient";
 import type { PlatformStatus } from "./platformApi";
+import type { Precision, PrecisionPlan } from "./precision";
 
 export type Location = "local" | "local_server" | "cloud" | "lan";
 
@@ -64,6 +65,7 @@ export interface InferenceSettings {
   location: Location;
   engine: "sync" | "rtc";
   device: "auto" | "cuda" | "cpu" | "mps";
+  precision: Precision;
   task: string;
   rtc: RTCSettings;
   remote: RemoteSettings;
@@ -110,6 +112,11 @@ export interface CheckpointInfo {
   remote?: "validated" | "candidate" | "unsupported" | "unknown";
   recommend?: "cloud" | "local";
   demo?: boolean;
+  // 检查点保存时的参数类型（config.json 的 dtype）和是否开了 AMP
+  saved_dtype?: string | null;
+  saved_use_amp?: boolean;
+  // weights：能把参数换成 16 位；amp：只能混合精度
+  precision_mode?: "weights" | "amp";
 }
 
 export interface ManagedStatus {
@@ -122,6 +129,8 @@ export interface ManagedStatus {
   exit_code: number | null;
   cmd: string;
   logs: string[];
+  // 本机推理服务按什么精度启动的（null = 跟检查点）
+  dtype?: string | null;
 }
 
 export interface SSHResult {
@@ -170,6 +179,7 @@ export interface CommandInfo {
   server_shell?: string;
   tunnel_shell?: string;
   notes: string[];
+  precision?: PrecisionPlan;
 }
 
 // ---------------------------------------------------------------- 遥测（telemetry.extra.inference）
@@ -203,6 +213,12 @@ export interface InferenceTelemetry {
     device?: string;
     path?: string;
     supports_rtc?: boolean;
+    // 精度：计划 + 本机推理时实际的参数类型（占参数量最多的那种和占比）
+    precision?: PrecisionPlan & {
+      params_dtype?: string;
+      params_share?: number;
+      use_amp_active?: boolean;
+    };
   };
   remote: {
     endpoint: string;

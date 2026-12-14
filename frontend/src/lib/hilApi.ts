@@ -1,5 +1,6 @@
 // M4 接管续训的接口类型与调用。后端见 lelab/hil/api.py。
 import { Fetcher, apiRequest } from "./apiClient";
+import type { Precision } from "./precision";
 
 export type HilPhase = "autonomous" | "paused" | "correcting";
 export type RecordMode = "corrections" | "all";
@@ -85,6 +86,7 @@ export interface TrainInfo {
   job_id?: string;
   steps?: number;
   batch_size?: number;
+  precision?: Precision;
   started_at?: number;
   dataset?: string;
   from_checkpoint?: string;
@@ -245,6 +247,7 @@ export const hilApi = {
       batch_size: number;
       num_workers: number;
       device: string | null;
+      precision?: Precision;
     },
   ) => post<{ job_id: string }>(b, f, "/hil/train", body, "开始微调"),
   deploy: (b: string, f: Fetcher, profile: string, round: number) =>

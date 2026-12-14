@@ -14,12 +14,45 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { ConfigComponentProps } from '../types';
+import { useApi } from '@/contexts/ApiContext';
+import {
+  PRECISION_HINT,
+  PRECISION_OPTIONS,
+  type Precision,
+  useTrainingPrecisionPlan,
+} from '@/lib/precision';
 
 const SectionHeading: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
     {children}
   </h4>
 );
+
+// 这个模型选这一档实际会怎么训练（--policy.dtype 还是 AMP；不生效时写原因）
+const PrecisionPlanNote: React.FC<{ config: ConfigComponentProps['config'] }> = ({ config }) => {
+  const { baseUrl, fetchWithHeaders } = useApi();
+  const plan = useTrainingPrecisionPlan(
+    baseUrl,
+    fetchWithHeaders,
+    config.policy_type,
+    config.policy_precision ?? 'auto',
+    config.target.runner,
+    config.policy_device,
+  );
+  if (!plan) return null;
+  return (
+    <div className="text-xs space-y-0.5" data-testid="train-precision-plan">
+      <div className="text-slate-300">
+        {config.policy_type}：{plan.effective}
+        {plan.dtype && <span className="text-slate-500">（--policy.dtype={plan.dtype}）</span>}
+        {plan.mixed_precision && (
+          <span className="text-slate-500">（--accelerator.mixed_precision={plan.mixed_precision}）</span>
+        )}
+      </div>
+      {plan.warning && <div className="text-yellow-300">⚠ {plan.warning}</div>}
+    </div>
+  );
+};
 
 const AdvancedCard: React.FC<ConfigComponentProps> = ({ config, updateConfig }) => {
   const [expanded, setExpanded] = useState(false);
@@ -78,19 +111,32 @@ const AdvancedCard: React.FC<ConfigComponentProps> = ({ config, updateConfig }) 
                   </Select>
                 </div>
               )}
-              <div
-                className={`flex items-center space-x-3 ${config.target.runner === 'local' ? 'pt-6' : ''}`}
-              >
-                <Switch
-                  id="policy_use_amp"
-                  checked={config.policy_use_amp}
-                  onCheckedChange={(checked) => updateConfig('policy_use_amp', checked)}
-                />
-                <Label htmlFor="policy_use_amp" className="text-slate-300">
-                  Use Automatic Mixed Precision
+              <div>
+                <Label htmlFor="policy_precision" className="text-slate-300" title={PRECISION_HINT}>
+                  Precision 精度
                 </Label>
+                <Select
+                  value={config.policy_precision ?? 'auto'}
+                  onValueChange={(value) => updateConfig('policy_precision', value as Precision)}
+                >
+                  <SelectTrigger
+                    id="policy_precision"
+                    data-testid="train-precision"
+                    className="bg-slate-900 border-slate-600 text-white rounded-lg"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-slate-800 border-slate-600 text-white">
+                    {PRECISION_OPTIONS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
+            <PrecisionPlanNote config={config} />
           </section>
 
           <Separator className="bg-slate-700" />

@@ -170,6 +170,9 @@ class InferenceSettings(BaseModel):
     # 本机进程内的执行方式：sync = 停下来想；rtc = 后台线程边走边想（rtc.enabled=False 时不做引导）
     engine: Literal["sync", "rtc"] = "rtc"
     device: Literal["auto", "cuda", "cpu", "mps"] = "auto"
+    # 模型精度：auto = 跟检查点保存的；fp32 = 32 位；half = 16 位（大模型 bfloat16 参数，小模型 AMP）。
+    # 具体怎么落地、什么时候不生效见 lelab/precision.py
+    precision: Literal["auto", "fp32", "half"] = "auto"
     task: str = ""
     rtc: RTCSettings = Field(default_factory=RTCSettings)
     remote: RemoteSettings = Field(default_factory=RemoteSettings)
@@ -194,6 +197,25 @@ class InferenceSettings(BaseModel):
             return f"tcp/127.0.0.1:{self.ssh.local_port}"
         return self.remote.endpoint
 
+    def precision_plan(self, policy_type: str | None = None):
+        """这套设置下精度实际怎么用（lelab.precision.PrecisionPlan）。
+
+        policy_type 不给时从本机检查点的 config.json 读；云端检查点在云端，本机读不到就是 None。
+        """
+        from ..precision import inference_plan
+
+        if policy_type is None:
+            path = {
+                "local": self.checkpoint,
+                "local_server": self.server.checkpoint or self.checkpoint,
+                "cloud": self.server.checkpoint,
+            }.get(self.location)
+            policy_type = checkpoint_policy_type(path)
+        device = self.resolved_device() if self.location == "local" else self.server.device
+        return inference_plan(
+            policy_type, self.precision, location=self.location, engine=self.engine, device=device
+        )
+
     def resolved_device(self) -> str:
         if self.device != "auto":
             return self.device
@@ -207,6 +229,21 @@ class InferenceSettings(BaseModel):
         except Exception:
             pass
         return "cpu"
+
+
+def checkpoint_policy_type(path: str | None) -> str | None:
+    """本机检查点目录（或它的上一级 / pretrained_model）里 config.json 的 type；读不到返回 None。"""
+    if not path:
+        return None
+    p = Path(path).expanduser()
+    for cand in (p / "config.json", p / "pretrained_model" / "config.json"):
+        try:
+            t = json.loads(cand.read_text(encoding="utf-8")).get("type")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(t, str):
+            return t
+    return None
 
 
 def default_settings(profile_name: str, backend: str, extensions: dict | None = None) -> InferenceSettings:

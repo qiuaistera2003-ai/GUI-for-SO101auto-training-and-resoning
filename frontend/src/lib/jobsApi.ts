@@ -1,4 +1,5 @@
 import { ApiError, Fetcher, apiRequest } from "./apiClient";
+import type { Precision } from "./precision";
 
 export type JobState = "running" | "done" | "failed" | "interrupted";
 
@@ -41,6 +42,7 @@ export interface TrainingRequest {
   trackio_space_id?: string;
   policy_device?: string;
   policy_use_amp: boolean;
+  policy_precision?: Precision;
   optimizer_type?: string;
   optimizer_lr?: number;
   optimizer_weight_decay?: number;
